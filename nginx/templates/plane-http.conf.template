@@ -40,7 +40,10 @@ server {
     proxy_hide_header X-XSS-Protection;
 
     proxy_http_version 1.1;
-    proxy_set_header Host              $http_host;
+    # Always present the configured server name to Plane: the test-runner
+    # calls this vhost by container hostname (nginx-test), which must not
+    # require adding extra entries to the API's production ALLOWED_HOSTS.
+    proxy_set_header Host              ${NGINX_SERVER_NAME};
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;

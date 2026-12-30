@@ -65,14 +65,13 @@ services:
       start_period: 15s
     restart: "no"
 
-  # The test runner talks to nginx-test over its container hostname, which
-  # must be accepted by Django's ALLOWED_HOSTS check.
-  api:
-    environment:
-      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-${DOMAIN_NAME:-localhost},localhost,127.0.0.1,api},nginx-test
-
   # ----------------------------------------------------------
   # test-runner — pytest inside Docker, hits nginx-test
+  #
+  # This overlay must not override any base service (api, web, ...): changing
+  # a base service's config forces Compose to recreate it and its dependants,
+  # which would restart the production stack every time tests run.  Instead,
+  # nginx-test rewrites Host to NGINX_SERVER_NAME (already in ALLOWED_HOSTS).
   # ----------------------------------------------------------
   test-runner:
     build:

@@ -174,13 +174,21 @@ set_env_value() {
 # Warn when HTTPS is configured but presigned object-storage URLs would be
 # generated with http:// (mixed content blocks uploads/downloads in browsers).
 warn_env_consistency() {
-  local web_url minio_ssl
+  local web_url minio_ssl domain allowed
   web_url="$(read_env_value WEB_URL)"
   minio_ssl="$(read_env_value MINIO_ENDPOINT_SSL)"
   if [[ "$web_url" == https://* && "${minio_ssl:-0}" != "1" ]]; then
     warn "WEB_URL is HTTPS but MINIO_ENDPOINT_SSL=${minio_ssl:-0}."
     warn "  Presigned upload/download URLs may use http:// and be blocked by browsers."
     warn "  Set MINIO_ENDPOINT_SSL=1 in .env and restart the stack."
+  fi
+
+  domain="$(read_env_value DOMAIN_NAME)"
+  allowed="$(read_env_value ALLOWED_HOSTS)"
+  if [[ -n "$domain" && -n "$allowed" && ",${allowed}," != *",${domain},"* ]]; then
+    warn "ALLOWED_HOSTS does not include DOMAIN_NAME=${domain}."
+    warn "  Django will reject requests for the public hostname (400 DisallowedHost)."
+    warn "  Add ${domain} to ALLOWED_HOSTS in .env and restart the stack."
   fi
 }
 
@@ -533,9 +541,12 @@ cmd_status() {
 
 cmd_test() {
   info "Running integration tests inside Docker…"
+  # --build: docker compose run reuses an existing test-runner image without
+  # checking the build context, which would silently run stale tests after a
+  # repository update.
   docker compose --env-file "$ENV_FILE" \
     -f "$COMPOSE_FILE" -f "$COMPOSE_TEST_FILE" \
-    run --rm test-runner
+    run --build --rm test-runner
 }
 
 cmd_logs() {

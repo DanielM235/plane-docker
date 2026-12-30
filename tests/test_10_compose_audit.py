@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 COMPOSE_FILE = Path("/project/docker-compose.yml")
+TEST_COMPOSE_FILE = Path("/project/docker-compose.test.yml")
 
 # Services that must all carry a deploy.resources.limits block.
 ALL_SERVICES = [
@@ -46,6 +47,20 @@ def _env(svc: dict) -> dict:
 
 def _limits(svc: dict) -> dict:
     return svc.get("deploy", {}).get("resources", {}).get("limits", {}) or {}
+
+
+class TestTestOverlay:
+    """The test overlay must not modify any base service."""
+
+    def test_overlay_does_not_override_base_services(self):
+        base = yaml.safe_load(COMPOSE_FILE.read_text())
+        overlay = yaml.safe_load(TEST_COMPOSE_FILE.read_text())
+        overridden = set(base["services"]) & set(overlay["services"])
+        assert not overridden, (
+            "docker-compose.test.yml overrides base service(s) "
+            f"{sorted(overridden)}; Compose would recreate those containers "
+            "and their dependants on every test run"
+        )
 
 
 class TestLiveService:

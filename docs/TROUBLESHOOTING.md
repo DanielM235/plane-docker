@@ -19,6 +19,8 @@ Plane CE installation.
 10. [HTTP 400 DisallowedHost / ALLOWED_HOSTS](#10-http-400-disallowedhost--allowed_hosts)
 11. [Presigned links use http:// on an HTTPS site](#11-presigned-links-use-http-on-an-https-site)
 12. [HTTP 413 Request Entity Too Large](#12-http-413-request-entity-too-large)
+13. [HTTP 429 Too Many Requests after upgrading to v1.5.0/v1.5.1](#13-http-429-too-many-requests-after-upgrading-to-v150v151)
+14. [nginx reload warnings](#14-nginx-reload-warnings)
 
 ---
 
@@ -518,3 +520,71 @@ site block, and reload nginx:
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
 ```
+
+---
+
+## 13. HTTP 429 Too Many Requests after upgrading to v1.5.0/v1.5.1
+
+### Symptom
+
+The browser receives `429 Too Many Requests` when opening the app or loading
+static assets, especially after a hard refresh or in a private window (no
+browser cache).  `docker compose logs web` shows requests with
+`"status": 429`.
+
+### Cause
+
+The Caddy server bundled in the Plane `web` and `admin` images **hardcodes
+300 requests/minute per client IP** in v1.5.0 and v1.5.1.  A cold page load
+fetches several hundred JS/CSS chunks, so the limit is exceeded immediately;
+users behind one NAT/proxy share the same bucket.  `WEB_ASSET_RATE_LIMIT` and
+`ADMIN_ASSET_RATE_LIMIT` are ignored on these releases.
+
+### Fix
+
+Plane v1.5.2 made these limits configurable and raised the default to 3000
+requests/minute per IP.  Upgrade to the latest release (v1.5.3 in this
+repository):
+
+```bash
+./setup.sh upgrade --skip-tests
+grep -E '^(APP_RELEASE|WEB_ASSET_RATE_LIMIT|ADMIN_ASSET_RATE_LIMIT)=' .env
+```
+
+If you must stay on v1.5.0/v1.5.1 temporarily, wait for the 1-minute window
+to reset and avoid reloading the page repeatedly; there is no supported
+environment override for the limit in those images.
+
+If 429s happen only on sign-in/sign-up POSTs rather than asset loads, the
+cause is the API's `AUTHENTICATION_RATE_LIMIT` (default `10/minute` per IP),
+not the web container.  Raise it in `.env` and recreate the backend services.
+
+---
+
+## 14. nginx reload warnings
+
+### `the "listen ... http2" directive is deprecated`
+
+nginx 1.25.1+ deprecates `listen 443 ssl http2;`.  The template keeps that
+form because Debian 12 ships nginx 1.22, which does not support `http2 on;`.
+On a newer nginx, replace the line in the rendered site block with:
+
+```nginx
+listen 443 ssl;
+http2 on;
+```
+
+Then run `sudo nginx -t && sudo systemctl reload nginx`.  The warning is
+otherwise harmless.
+
+### `ssl_stapling ignored, no OCSP responder URL` / `conflicting server name "_"`
+
+These warnings refer to other vhosts or certificates on the host, not to the
+Plane site block.
+
+### `connect() failed (111: Connection refused)` to `127.0.0.1:<port>`
+
+Expected while `plane-proxy` is restarting during an upgrade.  If it
+persists, confirm `LISTEN_HTTP_PORT` in `.env` matches `NGINX_PROXY_PASS` in
+the rendered nginx site block and that `docker compose ps plane-proxy` shows
+the container healthy.

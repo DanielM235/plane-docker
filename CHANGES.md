@@ -61,6 +61,26 @@ It is used to generate commit messages when merging feature branches.
   services, logging, reservations and setup.sh hardening.
 
 ### Fixed
+- **stale test-runner image on upgrade:** `./setup.sh test` (and therefore
+  `./setup.sh upgrade` with tests enabled) now passes `--build` to
+  `docker compose run`.  Previously Compose reused the cached `test-runner`
+  image built from an older checkout, so upgrade tests asserted outdated
+  release paths and failed.
+- **test overlay restarting production containers:** `docker-compose.test.yml`
+  no longer overrides `api`'s `ALLOWED_HOSTS`.  `nginx-test` rewrites the
+  forwarded `Host` header to `${NGINX_SERVER_NAME}` (already allowed), so
+  running tests no longer recreates the API and its dependants.  `setup.sh`
+  now warns when `ALLOWED_HOSTS` is set without the configured `DOMAIN_NAME`.
+- **HTTP 429 on Plane v1.5.0/v1.5.1:** documented that those releases
+  hardcode 300 static-asset requests/minute per client IP in the web/admin
+  Caddyfiles and ignore `WEB_ASSET_RATE_LIMIT`/`ADMIN_ASSET_RATE_LIMIT`
+  (fixed upstream in v1.5.2, default 3000/minute).  Added notes to release
+  steps v1.5.0–v1.5.2, `.env.example`, `docs/ENV_VARS.md` and
+  `docs/TROUBLESHOOTING.md` (including the nginx `http2` deprecation warning
+  and stale `Connection refused` logs during upgrades).
+- **nginx template render instructions:** use `| sudo tee /etc/nginx/sites-available/plane`
+  instead of a plain shell redirection (which fails with permission denied for
+  non-root users).  Fixed in the template header and `docs/ARCHITECTURE.md`.
 - **v1.4.x upgrade compatibility for web/admin:** Plane <= v1.4.3 still runs
   nginx inside the `web` and `admin` images (Caddy only starts in v1.5.0).
   Under `read_only: true` nginx failed with

@@ -19,7 +19,7 @@
 #        export NGINX_CLIENT_MAX_BODY_SIZE=10m
 #        envsubst '${NGINX_SERVER_NAME} ${NGINX_PROXY_PASS} ${NGINX_CLIENT_MAX_BODY_SIZE}' \
 #          < nginx/templates/plane.conf.template \
-#          > /etc/nginx/sites-available/plane
+#          | sudo tee /etc/nginx/sites-available/plane >/dev/null
 #        sudo ln -sf /etc/nginx/sites-available/plane \
 #                    /etc/nginx/sites-enabled/plane
 #        sudo nginx -t && sudo systemctl reload nginx

@@ -726,6 +726,12 @@ address ranges to `TRUSTED_PROXIES` (space-separated alongside
 `private_ranges`).  Rate limits use DRF's `<n>/<period>` format with period
 `second`, `minute`, `hour` or `day`.
 
+`WEB_ASSET_RATE_LIMIT` and `ADMIN_ASSET_RATE_LIMIT` are read only from Plane
+**v1.5.2** onward.  Plane v1.5.0 and v1.5.1 hardcode 300 asset requests per
+minute per client IP in the web/admin Caddyfiles, which is too low for a cold
+page load and causes HTTP 429 responses; upgrade to v1.5.3 (or at least
+v1.5.2) instead of staying on those releases.
+
 ### Webhook SSRF protection
 
 | Variable | Default | Purpose |

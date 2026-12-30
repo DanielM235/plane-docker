@@ -16,7 +16,7 @@ import re
 
 import pytest
 
-from support import env_value, run_setup, set_env_value
+from support import docker_calls, env_value, run_setup, set_env_value
 
 
 # ================================================================
@@ -169,6 +169,14 @@ class TestInstallOptions:
         assert r.returncode == 0
         assert "MINIO_ENDPOINT_SSL" in (r.stdout + r.stderr)
 
+    def test_start_warns_when_domain_missing_from_allowed_hosts(self, workspace):
+        run_setup(workspace, "install", "--domain", "plane.example.com")
+        set_env_value(workspace, "ALLOWED_HOSTS", "other.example.com,localhost")
+        r = run_setup(workspace, "start")
+        assert r.returncode == 0
+        combined = r.stdout + r.stderr
+        assert "ALLOWED_HOSTS" in combined and "plane.example.com" in combined
+
     def test_port_long_flag(self, workspace):
         run_setup(workspace, "install", "--port", "9099")
         assert env_value(workspace, "LISTEN_HTTP_PORT") == "9099"
@@ -290,6 +298,30 @@ class TestInstallDoesNotStart:
         assert any(
             "pull" in line.split() for line in calls.splitlines()
         ), f"install must call 'docker compose pull'.\nFull log:\n{calls}"
+
+
+class TestTest:
+    """test command behaviour."""
+
+    def test_test_rebuilds_test_runner_image(self, workspace):
+        """
+        `docker compose run` reuses an existing image without checking whether
+        the build context changed; `setup.sh test` must pass --build so an
+        upgrade never runs stale tests from a previous checkout.
+        """
+        (workspace / ".env").write_text(
+            "COMPOSE_PROJECT_NAME=test-proj\n"
+            "LISTEN_HTTP_PORT=8080\n"
+        )
+        log_file = workspace / "docker_calls.log"
+        r = run_setup(workspace, "test", extra_env={"DOCKER_LOG": str(log_file)})
+        assert r.returncode == 0, f"test command failed:\n{r.stderr}"
+
+        runner_calls = [c for c in docker_calls(log_file) if "test-runner" in c]
+        assert runner_calls, "test must invoke the test-runner service"
+        assert any("--build" in c.split() for c in runner_calls), (
+            f"test must rebuild the test-runner image before running.\nCalls:\n{runner_calls}"
+        )
 
 
 class TestStart:

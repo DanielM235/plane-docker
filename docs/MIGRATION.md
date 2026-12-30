@@ -28,7 +28,7 @@ internals.  This repository therefore pins an explicit, tested upgrade path:
 | 6 | `v1.4.2` | `v1.4.3` | Security fixes; MinIO image → `pgsty/silo` |
 | 7 | `v1.4.3` | `v1.5.0` | UI refresh; web/admin use Caddy; large security batch |
 | 8 | `v1.5.0` | `v1.5.1` | Security fixes; OAuth enable flags |
-| 9 | `v1.5.1` | `v1.5.2` | Security fixes; `NUM_PROXIES` / `APP_VERSION` |
+| 9 | `v1.5.1` | `v1.5.2` | Security fixes; `NUM_PROXIES` / `APP_VERSION`; configurable asset rate limits |
 | 10 | `v1.5.2` | `v1.5.3` | Latest stable; security fixes; god-mode re-login |
 
 > **Ancillary services in this wrapper:** the Compose file now runs
@@ -60,6 +60,9 @@ the current `APP_RELEASE` and the target:
 4. **Run database migrations** (`docker compose run --rm migrator`).
 5. **Restart** the stack (`docker compose up -d --remove-orphans`).
 6. **Run the integration test suite** (unless `--skip-tests` is passed).
+   The `test-runner` image is rebuilt from `tests/` before each run, and the
+   test overlay does not modify any production service, so base containers
+   are not recreated by the test run.
 
 ```
 ./setup.sh upgrade                 # current version → latest in order.txt
@@ -109,18 +112,20 @@ cp -r backups/<latest-timestamp> /somewhere/off-server/
 # 1. Put the instance in a known state.
 ./setup.sh status          # all services healthy?
 
-# 2. Migrate.  Tests are skipped by default on production for speed, but the
-#    backup-before-every-step protection is always active.
-./setup.sh upgrade --skip-tests
+# 2. Migrate.  The integration test suite runs after every step by default;
+#    pass --skip-tests if the maintenance window cannot accommodate it.
+#    The backup-before-every-step protection is always active.
+./setup.sh upgrade
 
 # 3. Verify.
 ./setup.sh status
 curl -sI https://plane.example.com/ | head -5
 ```
 
-> **Recommendation for production:** run `./setup.sh upgrade` **without**
-> `--skip-tests` for maximum safety if the instance can tolerate the extra
-> time.  The test suite only reads public routes and does not modify data.
+> **Recommendation for production:** `./setup.sh upgrade` runs the test
+> suite after every step (rebuilding the `test-runner` image from the current
+> checkout).  The tests only read public routes and do not modify data; use
+> `--skip-tests` when the extra minutes per step are not acceptable.
 
 ---
 
