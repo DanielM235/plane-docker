@@ -336,6 +336,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      # Plane <= v1.4.3 serves web/admin with nginx (Caddy starts in v1.5.0),
+      # which needs writable cache and pid directories even on a read-only root.
+      - /var/cache/nginx:mode=1777
+      - /run:mode=1777
     logging: *default-logging
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/"]
@@ -424,6 +428,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      # Plane <= v1.4.3 serves web/admin with nginx (Caddy starts in v1.5.0),
+      # which needs writable cache and pid directories even on a read-only root.
+      - /var/cache/nginx:mode=1777
+      - /run:mode=1777
     logging: *default-logging
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/god-mode/"]

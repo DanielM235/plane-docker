@@ -198,6 +198,21 @@ class TestServiceImagesAndSecurityDefaults:
         deps = compose["services"]["plane-proxy"].get("depends_on", {})
         assert deps.get("live", {}).get("condition") == "service_healthy"
 
+    @pytest.mark.parametrize("service", ["web", "admin"])
+    def test_web_admin_support_pre_1_5_nginx_images(self, compose, service):
+        """Plane <= v1.4.3 runs nginx in web/admin; Caddy starts in v1.5.0.
+
+        The stepwise migration must keep those images working under
+        read_only: true, so nginx's cache and pid directories need tmpfs.
+        """
+        tmpfs = compose["services"][service].get("tmpfs", [])
+        assert any(entry.startswith("/var/cache/nginx") for entry in tmpfs), (
+            f"{service} needs a writable /var/cache/nginx tmpfs for nginx images"
+        )
+        assert any(entry.startswith("/run") for entry in tmpfs), (
+            f"{service} needs a writable /run tmpfs for nginx's pid file"
+        )
+
 
 class TestSecurityDocs:
     """The audit and secret-rotation guides must exist."""

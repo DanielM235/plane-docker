@@ -60,6 +60,15 @@ It is used to generate commit messages when merging feature branches.
 - Tests updated/added for the new release path, Silo/Valkey images, read-only
   services, logging, reservations and setup.sh hardening.
 
+### Fixed
+- **v1.4.x upgrade compatibility for web/admin:** Plane <= v1.4.3 still runs
+  nginx inside the `web` and `admin` images (Caddy only starts in v1.5.0).
+  Under `read_only: true` nginx failed with
+  `mkdir() "/var/cache/nginx/client_temp" failed (30: Read-only file system)`.
+  Both services now mount writable `tmpfs` at `/var/cache/nginx` and `/run`
+  (mode 1777), which is harmless for the Caddy-based v1.5.x images and lets
+  the stepwise migration through v1.4.x complete.
+
 ### Documentation
 - Updated `README.md`, `docs/ARCHITECTURE.md`, `docs/ENV_VARS.md`,
   `docs/MIGRATION.md`, `docs/SECURITY_AUDIT.md`, `docs/BACKUP_RESTORE.md`,
