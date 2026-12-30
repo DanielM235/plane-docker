@@ -1,8 +1,8 @@
 """
 test_08_upgrade.py — Unit tests for `./setup.sh upgrade`.
 
-Verifies the stepwise migration v1.2.3 → v1.3.0 → v1.3.1 → v1.4.0 → v1.4.1
-using the fake docker binary (never touches the real Docker daemon).
+Verifies the stepwise migration v1.2.3 → ... → v1.5.3 using the fake docker
+binary (never touches the real Docker daemon).
 """
 
 import pytest
@@ -27,7 +27,7 @@ class TestUpgrade:
         _init_env(workspace)
         r = run_setup(workspace, "upgrade", "--skip-tests")
         assert r.returncode == 0, f"upgrade failed:\n{r.stderr}"
-        assert env_value(workspace, "APP_RELEASE") == "v1.4.1"
+        assert env_value(workspace, "APP_RELEASE") == "v1.5.3"
 
     def test_upgrade_to_specific_version(self, workspace):
         _init_env(workspace)
@@ -41,7 +41,7 @@ class TestUpgrade:
         assert r.returncode != 0, "unknown target version must fail"
 
     def test_upgrade_already_at_target_is_noop(self, workspace):
-        _init_env(workspace, "v1.4.1")
+        _init_env(workspace, "v1.5.3")
         r = run_setup(workspace, "upgrade", "--skip-tests")
         assert r.returncode == 0
         assert "nothing to migrate" in (r.stdout + r.stderr).lower()
@@ -57,16 +57,16 @@ class TestUpgrade:
         migrator_calls = [
             c for c in calls if "migrator" in c and "run" in c.split()
         ]
-        assert len(migrator_calls) == 4, (
-            f"expected one migrator run per step (4), got {len(migrator_calls)}"
+        assert len(migrator_calls) == 10, (
+            f"expected one migrator run per step (10), got {len(migrator_calls)}"
         )
 
     def test_upgrade_backs_up_every_step(self, workspace):
         _init_env(workspace)
         run_setup(workspace, "upgrade", "--skip-tests")
         backups = list((workspace / "backups").glob("*/"))
-        assert len(backups) == 4, (
-            f"expected one backup per step (4), got {len(backups)}"
+        assert len(backups) == 10, (
+            f"expected one backup per step (10), got {len(backups)}"
         )
 
     def test_upgrade_runs_tests_by_default(self, workspace):

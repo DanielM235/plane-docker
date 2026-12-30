@@ -22,11 +22,16 @@ services:
   # proxy layer.
   # ----------------------------------------------------------
   nginx-test:
-    image: nginx:1.27-alpine
+    image: nginx:${NGINX_TEST_TAG:-1.30.9-alpine}
     container_name: ${COMPOSE_PROJECT_NAME}-nginx-test
+    hostname: ${COMPOSE_PROJECT_NAME}-nginx-test
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx/templates/plane.conf.template:/etc/nginx/templates/plane.conf.template:ro
+      # Shared WebSocket upgrade map (also installed once on production hosts).
+      - ./nginx/snippets/00-plane-map.conf:/etc/nginx/conf.d/00-plane-map.conf:ro
+      # HTTP-only mirror of the production reverse proxy (production adds TLS
+      # in nginx/templates/plane.conf.template).
+      - ./nginx/templates/plane-http.conf.template:/etc/nginx/templates/plane.conf.template:ro
       # Suppress the default server block that ships with the nginx image;
       # it would conflict with our plane.conf (same server_name / port).
       - /dev/null:/etc/nginx/conf.d/default.conf:ro
@@ -34,6 +39,7 @@ services:
       # Variables expanded inside the template by nginx's envsubst mechanism:
       NGINX_SERVER_NAME: ${DOMAIN_NAME:-localhost}
       NGINX_PROXY_PASS: http://${COMPOSE_PROJECT_NAME:-plane}-proxy:80
+      NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-10m}
     ports:
       - "127.0.0.1:${NGINX_TEST_PORT:-9080}:80"
     depends_on:
@@ -52,12 +58,18 @@ services:
       - SETUID
       - SETGID
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:80/ || exit 1"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:80/"]
       interval: 15s
       timeout: 5s
       retries: 10
       start_period: 15s
     restart: "no"
+
+  # The test runner talks to nginx-test over its container hostname, which
+  # must be accepted by Django's ALLOWED_HOSTS check.
+  api:
+    environment:
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-${DOMAIN_NAME:-localhost},localhost,127.0.0.1,api},nginx-test
 
   # ----------------------------------------------------------
   # test-runner — pytest inside Docker, hits nginx-test
@@ -67,6 +79,7 @@ services:
       context: ./tests
       dockerfile: Dockerfile.test
     container_name: ${COMPOSE_PROJECT_NAME}-test-runner
+    hostname: ${COMPOSE_PROJECT_NAME}-test-runner
     volumes:
       # Expose the project root read-only so test_06_setup_sh.py can copy
       # setup.sh, .env.example, and VERSION into isolated tmp directories.

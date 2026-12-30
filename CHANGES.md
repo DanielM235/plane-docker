@@ -3,6 +3,68 @@
 This file tracks every change to the plane-docker configuration wrapper.
 It is used to generate commit messages when merging feature branches.
 
+## 1.2.0 — Plane CE v1.5.3, Silo/Valkey/RabbitMQ 4.2, hardened Compose and nginx (2026-12-29)
+
+### Changed
+- **Plane CE updated to v1.5.3** (latest stable, 2026-12-21).
+  Added migration steps `v1.4.2`, `v1.4.3`, `v1.5.0`, `v1.5.1`, `v1.5.2`
+  and `v1.5.3` to `releases/order.txt`, with matching `releases/*.env`
+  overrides and `docs/releases/*.md` notes.  `.env.example` now pins
+  `APP_RELEASE=v1.5.3`.
+- **Object storage image:** `plane-minio` now runs
+  `pgsty/silo:${MINIO_TAG:-RELEASE.2026-10-15T00-00-00Z}` because
+  `minio/minio` is no longer published on Docker Hub.  Silo is storage- and
+  API-compatible; the `miniodata` volume and `/data` mount path are unchanged.
+- **Redis → Valkey:** `plane-redis` now runs
+  `valkey/valkey:${VALKEY_TAG:-7.2.11-alpine}` as `user: valkey` (same uid
+  999 as the former redis user; RDB data compatible), matching Plane CE.
+- **RabbitMQ 4.2:** `plane-mq` now runs
+  `rabbitmq:${RABBITMQ_TAG:-4.2.9-management-alpine}` (3.13 is EOL).  Note
+  the `mqdata` upgrade is one-way; queue messages are ephemeral.
+- **PostgreSQL:** updated to `postgres:${POSTGRES_TAG:-15.20-alpine}` with
+  configurable `POSTGRES_MAX_CONNECTIONS`.
+- **nginx templates overhauled:**
+  - `nginx/templates/plane.conf.template` is now a full Debian 12 production
+    site block: TLS/Certbot certificates, HTTP→HTTPS redirect, ACME challenge
+    passthrough, HSTS and security headers, shared WebSocket upgrade map,
+    streaming (`proxy_buffering off`), forwarded headers, and configurable
+    `client_max_body_size`.
+  - `nginx/templates/plane-http.conf.template` is the HTTP-only mirror used by
+    the test container and for pre-Certbot bootstrap.
+  - `nginx/snippets/00-plane-map.conf` provides the shared WebSocket map.
+- **Plane v1.5.x environment variables** wired and documented:
+  `ALLOWED_HOSTS`, `NUM_PROXIES=2` (host nginx + Caddy), `TRUSTED_PROXIES=private_ranges`,
+  `API_KEY_RATE_LIMIT`, `AUTHENTICATION_RATE_LIMIT`, `WEB_ASSET_RATE_LIMIT`,
+  `ADMIN_ASSET_RATE_LIMIT`, `WEBHOOK_ALLOWED_IPS`, `WEBHOOK_ALLOWED_HOSTS`,
+  `WEBHOOK_DISALLOWED_DOMAINS`, `SIGNED_URL_EXPIRATION`, `REDIS_SSL_CERT_REQS`,
+  `REDIS_SSL_CA_CERTS`, retention variables, auth/OAuth enable flags, and
+  `MINIO_ENDPOINT_SSL=1` default for HTTPS deployments.
+- `compose` refactored with shared YAML anchors for backend env; `DATABASE_URL`,
+  `REDIS_URL` and `AMQP_URL` overrides are now honoured.
+
+### Added (Compose hardening)
+- Read-only root filesystems (`read_only: true`) with explicit `tmpfs` mounts
+  on every service; non-root `user:` for web, space, admin and live.
+- Docker log rotation (`LOG_MAX_SIZE` / `LOG_MAX_FILE`) on every service.
+- CPU/memory **reservations** alongside limits for every service.
+- `hostname:` set alongside `container_name:` for every service (stable
+  RabbitMQ node identity across recreations).
+- Healthchecks improved: documented load-balanced `/live/health/` probe for
+  `live`, curl probes for web/admin/space/minio/proxy, `valkey-cli ping`.
+- `plane-proxy` now waits for `live` to be healthy; worker/beat-worker wait
+  for `plane-minio`.
+- `setup.sh`: `.env` created mode 600; `--domain` updates `ALLOWED_HOSTS` and
+  `MINIO_ENDPOINT_SSL`; warns when `WEB_URL` is HTTPS but
+  `MINIO_ENDPOINT_SSL` is not 1; backup helper image configurable via
+  `BACKUP_HELPER_IMAGE`.
+- Tests updated/added for the new release path, Silo/Valkey images, read-only
+  services, logging, reservations and setup.sh hardening.
+
+### Documentation
+- Updated `README.md`, `docs/ARCHITECTURE.md`, `docs/ENV_VARS.md`,
+  `docs/MIGRATION.md`, `docs/SECURITY_AUDIT.md`, `docs/BACKUP_RESTORE.md`,
+  `docs/TROUBLESHOOTING.md` and added release notes for `v1.4.2`–`v1.5.3`.
+
 ## 1.1.0 — stepwise Plane migration, backup/restore (2026-08-20)
 
 ### Added

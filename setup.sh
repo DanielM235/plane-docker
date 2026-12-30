@@ -141,7 +141,9 @@ init_env() {
     -e "s|CHANGE_ME_MINIO_PASSWORD|${minio_pass}|g" \
     "$ENV_FILE"
 
-  warn "Secrets generated and written to .env"
+  chmod 600 "$ENV_FILE"
+
+  warn "Secrets generated and written to .env (mode 600)"
   warn "Review .env and set DOMAIN_NAME / WEB_URL before starting."
 }
 
@@ -157,6 +159,29 @@ compose() {
 read_env_value() {
   local key="$1"
   grep -m1 "^${key}=" "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true
+}
+
+# Set KEY=VALUE in .env, appending the key when it does not exist yet.
+set_env_value() {
+  local key="$1" value="$2"
+  if grep -q "^${key}=" "$ENV_FILE" 2>/dev/null; then
+    sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+  else
+    printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
+  fi
+}
+
+# Warn when HTTPS is configured but presigned object-storage URLs would be
+# generated with http:// (mixed content blocks uploads/downloads in browsers).
+warn_env_consistency() {
+  local web_url minio_ssl
+  web_url="$(read_env_value WEB_URL)"
+  minio_ssl="$(read_env_value MINIO_ENDPOINT_SSL)"
+  if [[ "$web_url" == https://* && "${minio_ssl:-0}" != "1" ]]; then
+    warn "WEB_URL is HTTPS but MINIO_ENDPOINT_SSL=${minio_ssl:-0}."
+    warn "  Presigned upload/download URLs may use http:// and be blocked by browsers."
+    warn "  Set MINIO_ENDPOINT_SSL=1 in .env and restart the stack."
+  fi
 }
 
 # Apply a releases/<version>.env override file onto .env.
@@ -176,10 +201,10 @@ apply_release_file() {
   done < "$file"
 }
 
-# Create a full backup: PostgreSQL dump + MinIO file volume + .env copy.
+# Create a full backup: PostgreSQL dump + Silo object-storage volume + .env copy.
 # The backup is stored under BACKUP_DIR/<timestamp>/.
 do_backup() {
-  local ts dest backup_root project pg_user pg_db vol retention
+  local ts dest backup_root project pg_user pg_db vol retention helper_image
   # Nanosecond granularity so rapid successive backups (e.g. during
   # `upgrade`) never collide into the same directory.
   ts="$(date +%Y%m%d-%H%M%S-%N)"
@@ -193,6 +218,8 @@ do_backup() {
   pg_user="$(read_env_value POSTGRES_USER)"; pg_user="${pg_user:-plane}"
   pg_db="$(read_env_value POSTGRES_DB)";     pg_db="${pg_db:-plane}"
   vol="${project}_miniodata"
+  helper_image="$(read_env_value BACKUP_HELPER_IMAGE)"
+  helper_image="${helper_image:-alpine:3.23}"
 
   info "Backing up PostgreSQL database (${pg_db})…"
   compose exec -T plane-db pg_dump \
@@ -200,8 +227,8 @@ do_backup() {
     --format=custom --no-owner --no-privileges \
     > "${dest}/db/plane.dump"
 
-  info "Backing up uploaded files (MinIO volume: ${vol})…"
-  docker run --rm -v "${vol}:/source:ro" alpine:3.20 \
+  info "Backing up uploaded files (Silo volume: ${vol})…"
+  docker run --rm -v "${vol}:/source:ro" "$helper_image" \
     tar czf - -C /source . \
     > "${dest}/files/minio-data.tgz"
 
@@ -267,12 +294,14 @@ cmd_restore() {
     error "Backup directory not found: $src"
   fi
 
-  local project pg_user pg_db vol
+  local project pg_user pg_db vol helper_image
   project="$(read_env_value COMPOSE_PROJECT_NAME)"
   project="${project:-plane-prod}"
   pg_user="$(read_env_value POSTGRES_USER)"; pg_user="${pg_user:-plane}"
   pg_db="$(read_env_value POSTGRES_DB)";     pg_db="${pg_db:-plane}"
   vol="${project}_miniodata"
+  helper_image="$(read_env_value BACKUP_HELPER_IMAGE)"
+  helper_image="${helper_image:-alpine:3.23}"
 
   info "Ensuring database service is running…"
   compose up -d plane-db
@@ -289,8 +318,8 @@ cmd_restore() {
   fi
 
   if [[ -f "${src}/files/minio-data.tgz" ]]; then
-    info "Restoring uploaded files (MinIO volume: ${vol})…"
-    docker run --rm -i -v "${vol}:/target" alpine:3.20 \
+    info "Restoring uploaded files (Silo volume: ${vol})…"
+    docker run --rm -i -v "${vol}:/target" "$helper_image" \
       tar xzf - -C /target \
       < "${src}/files/minio-data.tgz"
     success "Files restored."
@@ -318,6 +347,7 @@ cmd_upgrade() {
   if [[ ! -f "$ENV_FILE" ]]; then
     error ".env not found.  Run './setup.sh install' first."
   fi
+  warn_env_consistency
   if [[ ! -f "$RELEASE_ORDER_FILE" ]]; then
     error "Release order file not found: $RELEASE_ORDER_FILE"
   fi
@@ -437,23 +467,25 @@ cmd_install() {
 
   # Apply CLI overrides to .env ----------------------------------------
   if [[ -n "$project_name" ]]; then
-    sed -i "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=${project_name}|" "$ENV_FILE"
+    set_env_value COMPOSE_PROJECT_NAME "$project_name"
     info "COMPOSE_PROJECT_NAME → ${project_name}"
   fi
 
   if [[ -n "$domain" ]]; then
-    sed -i \
-      -e "s|^DOMAIN_NAME=.*|DOMAIN_NAME=${domain}|" \
-      -e "s|^WEB_URL=.*|WEB_URL=https://${domain}|" \
-      -e "s|^CORS_ALLOWED_ORIGINS=.*|CORS_ALLOWED_ORIGINS=https://${domain}|" \
-      "$ENV_FILE"
-    info "DOMAIN_NAME        → ${domain}"
-    info "WEB_URL            → https://${domain}"
+    set_env_value DOMAIN_NAME "$domain"
+    set_env_value WEB_URL "https://${domain}"
+    set_env_value CORS_ALLOWED_ORIGINS "https://${domain}"
+    set_env_value ALLOWED_HOSTS "${domain},localhost,127.0.0.1,api"
+    set_env_value MINIO_ENDPOINT_SSL 1
+    info "DOMAIN_NAME          → ${domain}"
+    info "WEB_URL              → https://${domain}"
     info "CORS_ALLOWED_ORIGINS → https://${domain}"
+    info "ALLOWED_HOSTS        → ${domain},localhost,127.0.0.1,api"
+    info "MINIO_ENDPOINT_SSL   → 1"
   fi
 
   if [[ -n "$port" ]]; then
-    sed -i "s|^LISTEN_HTTP_PORT=.*|LISTEN_HTTP_PORT=${port}|" "$ENV_FILE"
+    set_env_value LISTEN_HTTP_PORT "$port"
     info "LISTEN_HTTP_PORT   → ${port}"
   fi
   # --------------------------------------------------------------------
@@ -473,6 +505,7 @@ cmd_start() {
   if [[ ! -f "$ENV_FILE" ]]; then
     error ".env not found.  Run './setup.sh install' first."
   fi
+  warn_env_consistency
   info "Running database migrations…"
   compose run --rm migrator
   info "Starting Plane stack…"
@@ -570,7 +603,7 @@ Typical first-time setup:
   # review .env, configure nginx, then:
   ./setup.sh start
 
-Stepwise migration (e.g. v1.2.3 → v1.4.1):
+Stepwise migration (e.g. v1.2.3 → v1.5.3):
   ./setup.sh backup            # safety net before starting
   ./setup.sh upgrade           # walks releases/order.txt, backs up before each step
 HELP

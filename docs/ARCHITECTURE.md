@@ -49,15 +49,20 @@ The stack is composed of three distinct layers:
 | `worker` | `makeplane/plane-backend` | Celery worker — processes asynchronous tasks (notifications, exports …). |
 | `beat-worker` | `makeplane/plane-backend` | Celery Beat — triggers scheduled/periodic tasks. |
 | `migrator` | `makeplane/plane-backend` | One-shot init container that runs Django `migrate` then exits. Starts before `api`. |
-| `web` | `makeplane/plane-frontend` | Next.js main application (workspaces, issues, projects …). Served on `:3000`. |
-| `space` | `makeplane/plane-space` | Public project-sharing views (`/spaces/`). Separate Next.js app on `:3000`. |
-| `admin` | `makeplane/plane-admin` | Instance-administration dashboard (`/god-mode/`). Separate Next.js app on `:3000`. |
+| `web` | `makeplane/plane-frontend` | Main frontend application (workspaces, issues, projects …), served by Caddy on `:3000`. |
+| `space` | `makeplane/plane-space` | Public project-sharing views (`/spaces/`), Node/react-router-serve on `:3000`. |
+| `admin` | `makeplane/plane-admin` | Instance-administration dashboard (`/god-mode/`), served by Caddy on `:3000`. |
 | `live` | `makeplane/plane-live` | Node.js real-time collaboration service — WebSocket endpoint at `/live/`. |
 | `plane-proxy` | `makeplane/plane-proxy` | Caddy-based internal path-router. **The only container that exposes a host port.** |
-| `plane-db` | `postgres:15` | PostgreSQL — primary relational store. |
-| `plane-redis` | `redis:7` | Redis — cache, session store, Celery result backend. |
-| `plane-mq` | `rabbitmq:3.13` | RabbitMQ — Celery task broker. |
-| `plane-minio` | `minio/minio` | S3-compatible object storage for attachments and assets. |
+| `plane-db` | `postgres:15.20-alpine` | PostgreSQL — primary relational store. |
+| `plane-redis` | `valkey/valkey:7.2.11-alpine` | Valkey (Redis-compatible) — cache, session store, Celery result backend. |
+| `plane-mq` | `rabbitmq:4.2.9-management-alpine` | RabbitMQ — Celery task broker (3.13 is EOL). |
+| `plane-minio` | `pgsty/silo` | Silo (MinIO-compatible fork) — S3-compatible object storage for attachments and assets. |
+
+All services run with `cap_drop: [ALL]`, `no-new-privileges:true`, a
+read-only root filesystem and explicit `tmpfs` mounts.  Application images
+that support it (backend, web, space, admin, live, db, redis) also run as
+non-root users.
 
 ---
 
@@ -68,21 +73,27 @@ The stack is composed of three distinct layers:
 The **system-level nginx** (installed via `apt` on Debian 12) is the sole
 public entry point.  It:
 
-- Listens on port **80** (HTTP) and **443** (HTTPS after TLS setup).
-- Terminates TLS (certificates managed externally, e.g. Certbot / Let's
-  Encrypt).
-- Adds security headers (`X-Content-Type-Options`, `X-Frame-Options` …).
-- Forwards the `Upgrade`/`Connection` headers required for WebSocket.
+- Listens on port **80** (HTTP redirect + ACME challenge) and **443** (HTTPS).
+- Terminates TLS (Certbot / Let's Encrypt certificates).
+- Adds HSTS and security headers (`X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy`, `Permissions-Policy`) and hides upstream server headers.
+- Forwards the `Upgrade`/`Connection` headers via the shared WebSocket map
+  (`nginx/snippets/00-plane-map.conf`).
+- Disables response buffering so Plane AI / agent-run / MCP streaming (SSE)
+  works end to end.
 - Proxies all traffic to the internal Caddy container via loopback:
   `proxy_pass http://127.0.0.1:<LISTEN_HTTP_PORT>`.
 
-The site configuration template lives in
-`nginx/templates/plane.conf.template`.  It uses two variables:
+The production site template is `nginx/templates/plane.conf.template`
+(TLS + HTTP→HTTPS redirect).  `nginx/templates/plane-http.conf.template` is
+the HTTP-only mirror used by the test container and for pre-Certbot
+bootstrap.  Both use three variables:
 
 | Variable | Description |
 |----------|-------------|
 | `NGINX_SERVER_NAME` | Public hostname — e.g. `plane.example.com` |
-| `NGINX_PROXY_PASS` | Caddy loopback target — e.g. `http://127.0.0.1:8080` |
+| `NGINX_PROXY_PASS` | Caddy loopback target — e.g. `http://127.0.0.1:8091` |
+| `NGINX_CLIENT_MAX_BODY_SIZE` | Upload ceiling — e.g. `10m` (≥ `FILE_SIZE_LIMIT`) |
 
 ### 2.2 Caddy internal router (Layer 2 — `plane-proxy`)
 
@@ -104,6 +115,9 @@ forwards real-IP headers to the application tier.
 
 > **Important:** Caddy is configured with `SITE_ADDRESS=:80` in this
 > deployment. It **does not** terminate TLS. The system nginx handles HTTPS.
+> `TRUSTED_PROXIES` defaults to `private_ranges` (the Docker bridge), and
+> the API uses `NUM_PROXIES=2` because two proxies (host nginx + Caddy) sit in
+> front of Django.  Add one to `NUM_PROXIES` per extra CDN/load-balancer hop.
 
 ### 2.3 Full request lifecycle
 
@@ -162,10 +176,14 @@ CADDY_SITE_ADDRESS=:80
 #### Step 2 — Render the nginx site block
 
 ```bash
+sudo install -D -m 644 nginx/snippets/00-plane-map.conf \
+  /etc/nginx/conf.d/00-plane-map.conf
+
 export NGINX_SERVER_NAME=plane.example.com
 export NGINX_PROXY_PASS=http://127.0.0.1:8091
+export NGINX_CLIENT_MAX_BODY_SIZE=10m
 
-envsubst '${NGINX_SERVER_NAME} ${NGINX_PROXY_PASS}' \
+envsubst '${NGINX_SERVER_NAME} ${NGINX_PROXY_PASS} ${NGINX_CLIENT_MAX_BODY_SIZE}' \
   < nginx/templates/plane.conf.template \
   > /etc/nginx/sites-available/plane
 
@@ -195,7 +213,7 @@ Client: GET https://plane.example.com/api/instances/
   → nginx :443
     → 127.0.0.1:8091
       → Caddy /api/* → api:8000
-        → PostgreSQL / Redis / MinIO (internal)
+        → PostgreSQL / Valkey / Silo (internal)
 ```
 
 ### Multiple Plane instances on the same host
@@ -220,12 +238,16 @@ Docker, all traffic is plain HTTP.
 Recommended TLS setup with Certbot on Debian 12:
 
 ```bash
-sudo apt install certbot python3-certbot-nginx
-sudo certbot --nginx -d plane.example.com
+sudo apt install certbot
+sudo mkdir -p /var/www/html
+sudo certbot certonly --webroot -w /var/www/html -d plane.example.com
 ```
 
-Certbot rewrites the nginx site block to redirect HTTP → HTTPS and adds the
-`ssl_certificate` / `ssl_certificate_key` directives automatically.
+`nginx/templates/plane.conf.template` already references the standard
+`/etc/letsencrypt/live/<domain>/` certificate paths and includes the HTTP→HTTPS
+redirect plus the ACME HTTP-01 location for renewals.  For a fresh host
+without a certificate yet, enable `plane-http.conf.template` first, issue the
+certificate, then switch to the TLS template.
 
 After obtaining a certificate, update `.env`:
 
@@ -253,10 +275,10 @@ docker compose up -d --force-recreate api worker beat-worker
 | 8000 (container) | Docker network | `plane-proxy` only | `api` (Gunicorn) |
 | 3000 (container) | Docker network | `plane-proxy` only | `web`, `space`, `admin`, `live` (Node/nginx) |
 | 5432 (container) | Docker network | `api`, `worker`, `beat-worker`, `migrator` | `plane-db` (PostgreSQL) |
-| 6379 (container) | Docker network | `api`, `worker`, `beat-worker` | `plane-redis` (Redis) |
+| 6379 (container) | Docker network | `api`, `worker`, `beat-worker`, `live` | `plane-redis` (Valkey) |
 | 5672 (container) | Docker network | `api`, `worker`, `beat-worker` | `plane-mq` (RabbitMQ AMQP) |
-| 9000 (container) | Docker network | `plane-proxy`, `api`, `worker` | `plane-minio` (MinIO S3 API) |
-| 9001 (container) | Docker network | not exposed | `plane-minio` (MinIO web console) |
+| 9000 (container) | Docker network | `plane-proxy`, `api`, `worker` | `plane-minio` (Silo S3 API) |
+| 9001 (container) | Docker network | not exposed | `plane-minio` (Silo web console) |
 
 > **Security note:** Only ports 80, 443, and `LISTEN_HTTP_PORT` are ever
 > reachable from outside the host.  All other ports are confined inside the

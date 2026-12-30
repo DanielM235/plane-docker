@@ -21,7 +21,7 @@ consumed by this Docker Compose stack.  All variables are read from the
 6. [PostgreSQL](#6-postgresql)
 7. [Redis](#7-redis)
 8. [RabbitMQ](#8-rabbitmq)
-9. [MinIO / S3 object storage](#9-minio--s3-object-storage)
+9. [S3 object storage (Silo)](#9-s3-object-storage-silo-formerly-minio)
 10. [Gunicorn scaling](#10-gunicorn-scaling)
 11. [Email (SMTP)](#11-email-smtp)
 12. [OAuth integrations](#12-oauth-integrations)
@@ -102,7 +102,7 @@ COMPOSE_PROJECT_NAME=plane-team-abc
 | | |
 |---|---|
 | **Required** | No |
-| **Default** | `stable` |
+| **Default** | `v1.5.3` in `.env.example` / `stable` in Compose |
 | **Used by** | All `makeplane/*` images |
 
 Docker image tag applied to every Plane service image.  The `stable` tag
@@ -110,8 +110,9 @@ always resolves to the latest stable Community Edition release.  Pin to a
 specific release for reproducible deployments:
 
 ```dotenv
-APP_RELEASE=stable        # latest CE stable (recommended for new installs)
-APP_RELEASE=v1.4.1        # pinned version
+APP_RELEASE=v1.5.3        # latest stable pinned in .env.example
+APP_RELEASE=stable        # follow the latest stable CE release
+APP_RELEASE=v1.4.1        # older pinned version for stepwise migrations
 ```
 
 > All Plane services (`plane-backend`, `plane-frontend`, `plane-space`,
@@ -149,6 +150,21 @@ Controls when Docker Compose pulls images.
 | `if_not_present` | Pull only if the image is not in the local cache (faster cold starts) |
 | `never` | Never pull (useful in air-gapped environments) |
 
+### Ancillary image tags
+
+Pinned so every deployment is reproducible and updates are deliberate:
+
+| Variable | Default | Image |
+|----------|---------|-------|
+| `POSTGRES_TAG` | `15.20-alpine` | `postgres:${POSTGRES_TAG}` |
+| `VALKEY_TAG` | `7.2.11-alpine` | `valkey/valkey:${VALKEY_TAG}` |
+| `RABBITMQ_TAG` | `4.2.9-management-alpine` | `rabbitmq:${RABBITMQ_TAG}` |
+| `MINIO_TAG` | `RELEASE.2026-10-15T00-00-00Z` | `pgsty/silo:${MINIO_TAG}` |
+
+`pgsty/silo` replaces `minio/minio` (no longer published on Docker Hub) and
+is API/on-disk compatible.  RabbitMQ 3.13 is end-of-life; the 4.2 data
+directory upgrade is one-way (queue messages are ephemeral).
+
 ---
 
 ## 4. Networking & public URL
@@ -185,7 +201,7 @@ non-standard).  Plane uses this value to:
 - Generate absolute URLs in emails and API responses.
 - Configure the Next.js `NEXT_PUBLIC_API_BASE_URL` environment variable so
   frontend pages know where to send API requests.
-- Build the MinIO pre-signed URL base for file downloads.
+- Build the object-storage pre-signed URL base for file downloads.
 
 ```dotenv
 WEB_URL=https://plane.example.com      # production with TLS
@@ -214,6 +230,35 @@ CORS_ALLOWED_ORIGINS=https://plane.example.com
 # Multiple origins (e.g. during a domain migration):
 CORS_ALLOWED_ORIGINS=https://plane.example.com,https://old.example.com
 ```
+
+Since Plane v1.5.1, if this is unset the allowed origins are derived from
+`WEB_URL` and the other base URLs.  Keeping it explicit is still recommended.
+
+### `ALLOWED_HOSTS`
+
+| | |
+|---|---|
+| **Required** | No |
+| **Default** | `${DOMAIN_NAME:-localhost},localhost,127.0.0.1,api` |
+| **Used by** | `api`, `worker`, `beat-worker`, `migrator` |
+
+Comma-separated hostnames Django accepts in the `Host` header.  Must include
+`DOMAIN_NAME`, `localhost`/`127.0.0.1` (container healthchecks) and `api`
+(server-to-server calls from the live service).  `setup.sh install --domain`
+rewrites it automatically.  Leaving it at Django's default `*` allows Host
+header attacks; the Compose file never does.
+
+### `NGINX_CLIENT_MAX_BODY_SIZE`
+
+| | |
+|---|---|
+| **Required** | No |
+| **Default** | `10m` |
+| **Used by** | nginx templates (`client_max_body_size`) |
+
+Request body ceiling rendered into the host nginx site block.  Must be at
+least `FILE_SIZE_LIMIT` plus multipart overhead; nginx rejects larger bodies
+with `413 Request Entity Too Large` before they reach Caddy.
 
 ### `DEBUG`
 
@@ -338,6 +383,17 @@ POSTGRES_HOST=db.internal.example.com        # external managed database
 Standard PostgreSQL port.  Change only if the external database listens on a
 non-standard port.
 
+### `POSTGRES_MAX_CONNECTIONS`
+
+| | |
+|---|---|
+| **Default** | `200` |
+| **Used by** | `plane-db` (`postgres -c max_connections=...`) |
+
+Maximum concurrent PostgreSQL connections.  Raise it when increasing
+`GUNICORN_WORKERS`, worker concurrency or replicas; keep well below the
+container memory budget.
+
 ### `POSTGRES_USER`
 
 | | |
@@ -381,10 +437,13 @@ DATABASE_URL=postgresql://user:password@host:5432/dbname?sslmode=require
 
 ---
 
-## 7. Redis
+## 7. Redis / Valkey
 
-Redis is used as a **cache backend** and a **Celery result backend**.  All
-services share the same Redis instance.
+The bundled `plane-redis` service now runs
+`valkey/valkey:${VALKEY_TAG:-7.2.11-alpine}` (Redis-compatible, BSD-licensed),
+matching Plane CE upstream.  It is used as a **cache backend**, **session
+store** and **Celery result backend**.  Existing Redis RDB data and uid 999
+volume ownership are preserved.
 
 ### `REDIS_HOST`
 
@@ -392,7 +451,7 @@ services share the same Redis instance.
 |---|---|
 | **Default** | `plane-redis` |
 
-Service name of the Redis container (or external hostname).
+Service name of the Valkey/Redis container (or external hostname).
 
 ### `REDIS_PORT`
 
@@ -408,12 +467,21 @@ Override all individual Redis variables with a full connection string:
 REDIS_URL=redis://:password@redis.internal.example.com:6379/0
 ```
 
+### `REDIS_SSL_CERT_REQS`, `REDIS_SSL_CA_CERTS`
+
+Used only for `rediss://` URLs (Plane v1.5.0+ verifies certificates by
+default).  Leave `REDIS_SSL_CERT_REQS=required`; set a CA bundle path in
+`REDIS_SSL_CA_CERTS` for a private CA, or `none` only in trusted networks.
+
 ---
 
 ## 8. RabbitMQ
 
 RabbitMQ is the **message broker** for Celery — it carries tasks from `api`
-to `worker` and `beat-worker`.
+to `worker` and `beat-worker`.  The bundled image is
+`rabbitmq:${RABBITMQ_TAG:-4.2.9-management-alpine}` (RabbitMQ 3.13 is
+end-of-life; upgrade of the `mqdata` volume from 3.13 to 4.2 is one-way, and
+queued tasks are ephemeral).
 
 ### `RABBITMQ_HOST`
 
@@ -466,14 +534,19 @@ AMQP_URL=amqp://plane:password@plane-mq:5672/plane
 
 ---
 
-## 9. MinIO / S3 object storage
+## 9. S3 object storage (Silo, formerly MinIO)
 
 Plane stores file attachments (issue attachments, project assets …) in an
-S3-compatible bucket.  This stack ships MinIO as the storage backend.
+S3-compatible bucket.  This stack ships `pgsty/silo` (pinned via `MINIO_TAG`,
+default `RELEASE.2026-10-15T00-00-00Z`) as the storage backend, replacing
+`minio/minio` which is no longer published.  Silo is a drop-in fork: the
+service name (`plane-minio`), `miniodata` volume, `/data` mount path,
+`MINIO_*` variables, `/minio/health/*` endpoints and on-disk format are
+unchanged.
 
 Two sets of credentials exist because the Django backend uses the **AWS SDK
-naming convention** (`AWS_*`), while MinIO itself uses its own names
-(`MINIO_ROOT_*`).  They must point to the same credentials.
+naming convention** (`AWS_*`), while Silo itself uses the MinIO-compatible
+names (`MINIO_ROOT_*`).  They must point to the same credentials.
 
 ### `USE_MINIO`
 
@@ -482,7 +555,7 @@ naming convention** (`AWS_*`), while MinIO itself uses its own names
 | **Default** | `1` |
 | **Used by** | `api`, `worker` |
 
-Set to `1` to use MinIO (bundled) as the S3 backend.  Set to `0` if you are
+Set to `1` to use the bundled Silo (MinIO-compatible) storage.  Set to `0` if you are
 using an **external S3-compatible service** (AWS S3, Backblaze B2, Cloudflare
 R2 …) and configure the `AWS_*` variables to point at it instead.
 
@@ -509,12 +582,25 @@ characters.
 
 | | |
 |---|---|
-| **Default** | `0` |
+| **Default** | `1` in `.env.example` (Compose fallback `0`) |
 | **Used by** | `api` |
 
-Set to `1` if the MinIO endpoint URL uses HTTPS.  With the bundled MinIO
-container this is always `0` (plain HTTP inside Docker).  Set to `1` only
-when using an external S3 endpoint that requires TLS.
+Forces `https://` on browser-facing presigned upload/download URLs while the
+internal `AWS_S3_ENDPOINT_URL` stays plain HTTP on the Docker network.
+**Set to `1` whenever users reach Plane over HTTPS** (the default in
+`.env.example`); otherwise browsers block mixed-content downloads.  Set to
+`0` only for plain-HTTP deployments.  `setup.sh start` and `upgrade` warn if
+`WEB_URL` is HTTPS and this is not `1`.
+
+### `SIGNED_URL_EXPIRATION`
+
+| | |
+|---|---|
+| **Default** | `3600` |
+| **Used by** | `api` |
+
+Lifetime in seconds of presigned upload/download URLs.  Lower it (e.g. `300`)
+for tighter security if slow large uploads are not a concern.
 
 ### `AWS_ACCESS_KEY_ID`
 
@@ -553,8 +639,8 @@ set this to the actual region of your bucket (e.g. `eu-west-3`).
 | **Default** | `uploads` |
 | **Used by** | `api`, `worker` |
 
-Name of the S3 bucket used to store Plane file uploads.  Plane's `migrator`
-creates this bucket if it does not exist (when using MinIO).
+Name of the S3 bucket used to store Plane file uploads.  The API entrypoint
+creates this bucket if it does not exist at startup (`create_bucket`).
 
 ### `AWS_S3_ENDPOINT_URL`
 
@@ -566,7 +652,7 @@ creates this bucket if it does not exist (when using MinIO).
 The S3-API endpoint the Django backend uses to communicate with the storage
 service.
 
-- **Bundled MinIO:** `http://plane-minio:9000` (Docker DNS, HTTP).
+- **Bundled Silo:** `http://plane-minio:9000` (Docker DNS, HTTP).
 - **External S3:** leave empty to use the AWS SDK default regional endpoint,
   or set the provider's specific endpoint URL.
 
@@ -591,15 +677,15 @@ Maximum allowed upload size in **bytes**.  Enforced at three levels:
 
 1. Django rejects multipart uploads exceeding this size.
 2. Caddy (`plane-proxy`) refuses request bodies larger than this value.
-3. The nginx config sets `client_max_body_size` to 20 MB (hard ceiling above
-   which nginx itself rejects the request before Caddy sees it).
+3. Host nginx enforces `NGINX_CLIENT_MAX_BODY_SIZE` before the request reaches
+   Caddy (`client_max_body_size` in the rendered site block; default `10m`).
 
 Common values:
 
 ```dotenv
 FILE_SIZE_LIMIT=5242880    #  5 MB (default)
-FILE_SIZE_LIMIT=10485760   # 10 MB
-FILE_SIZE_LIMIT=20971520   # 20 MB (also raise nginx client_max_body_size)
+FILE_SIZE_LIMIT=10485760   # 10 MB (keep NGINX_CLIENT_MAX_BODY_SIZE >= 12m)
+NGINX_CLIENT_MAX_BODY_SIZE=10m
 ```
 
 ---
@@ -623,28 +709,75 @@ GUNICORN_WORKERS=3    # for a 1 vCPU server
 GUNICORN_WORKERS=5    # for a 2 vCPU server
 ```
 
-### Resource limits (`*_CPU_LIMIT`, `*_MEM_LIMIT`)
+### `NUM_PROXIES`, `TRUSTED_PROXIES`, rate limits and client IP
 
-Every container has hard CPU, memory and pids caps applied through
-`deploy.resources.limits`.  The caps are tunable per service via environment
-variables — CPU in cores (fractional allowed), memory in `b`/`k`/`m`/`g`.
-Defaults are shown below; adjust to your host size.
+| Variable | Default | Used by |
+|----------|---------|---------|
+| `NUM_PROXIES` | `2` | `api` (DRF client-IP extraction for rate limits) |
+| `TRUSTED_PROXIES` | `private_ranges` | `plane-proxy` (Caddy trusted proxy sources) |
+| `API_KEY_RATE_LIMIT` | `60/minute` | `api` |
+| `AUTHENTICATION_RATE_LIMIT` | `10/minute` | `api` |
+| `WEB_ASSET_RATE_LIMIT` | `3000` | `web` (Caddy) |
+| `ADMIN_ASSET_RATE_LIMIT` | `3000` | `admin` (Caddy) |
 
-| Variable | Default | Applies to |
-|----------|---------|------------|
-| `MIGRATOR_CPU_LIMIT` / `MIGRATOR_MEM_LIMIT` | `1.0` / `1g` | `migrator` |
-| `API_CPU_LIMIT` / `API_MEM_LIMIT` | `2.0` / `2g` | `api` |
-| `WORKER_CPU_LIMIT` / `WORKER_MEM_LIMIT` | `2.0` / `2g` | `worker` |
-| `BEAT_WORKER_CPU_LIMIT` / `BEAT_WORKER_MEM_LIMIT` | `0.5` / `512m` | `beat-worker` |
-| `WEB_CPU_LIMIT` / `WEB_MEM_LIMIT` | `1.0` / `512m` | `web` |
-| `SPACE_CPU_LIMIT` / `SPACE_MEM_LIMIT` | `1.0` / `512m` | `space` |
-| `ADMIN_CPU_LIMIT` / `ADMIN_MEM_LIMIT` | `1.0` / `512m` | `admin` |
-| `LIVE_CPU_LIMIT` / `LIVE_MEM_LIMIT` | `1.0` / `512m` | `live` |
-| `PROXY_CPU_LIMIT` / `PROXY_MEM_LIMIT` | `1.0` / `256m` | `plane-proxy` |
-| `DB_CPU_LIMIT` / `DB_MEM_LIMIT` | `2.0` / `2g` | `plane-db` |
-| `REDIS_CPU_LIMIT` / `REDIS_MEM_LIMIT` | `1.0` / `512m` | `plane-redis` |
-| `MQ_CPU_LIMIT` / `MQ_MEM_LIMIT` | `1.0` / `1g` | `plane-mq` |
-| `MINIO_CPU_LIMIT` / `MINIO_MEM_LIMIT` | `2.0` / `1g` | `plane-minio` |
+`NUM_PROXIES=2` accounts for the two proxy hops in front of Django (host
+nginx → bundled Caddy).  Add one per extra CDN/load-balancer hop and add its
+address ranges to `TRUSTED_PROXIES` (space-separated alongside
+`private_ranges`).  Rate limits use DRF's `<n>/<period>` format with period
+`second`, `minute`, `hour` or `day`.
+
+### Webhook SSRF protection
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `WEBHOOK_ALLOWED_IPS` | _(empty)_ | Comma-separated IPs/CIDRs allowed as webhook targets even if private |
+| `WEBHOOK_ALLOWED_HOSTS` | _(empty)_ | Comma-separated hostnames bypassing the private-IP check (internal services) |
+| `WEBHOOK_DISALLOWED_DOMAINS` | _(empty)_ | Comma-separated domains always rejected (subdomains included) |
+
+### Authentication / instance defaults
+
+`ENABLE_SIGNUP=1`, `ENABLE_EMAIL_PASSWORD=1`, `ENABLE_MAGIC_LINK_LOGIN=0`,
+`DISABLE_WORKSPACE_CREATION=0`, `IS_GOOGLE_ENABLED=0`, `IS_GITHUB_ENABLED=0`,
+`IS_GITLAB_ENABLED=0`, `IS_GITEA_ENABLED=0` seed the instance configuration on
+first boot.  Afterwards the God Mode admin UI is authoritative.  From Plane
+v1.5.1 an OAuth provider is only accepted when its `IS_<PROVIDER>_ENABLED`
+flag is `1`.
+
+### Retention / cleanup
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `HARD_DELETE_AFTER_DAYS` | `60` | Days before soft-deleted records/assets are purged |
+| `API_ACTIVITY_LOG_RETENTION_DAYS` | `14` | Retention of DB-stored API activity logs |
+| `WEBHOOK_LOG_RETENTION_DAYS` | `14` | Retention of webhook delivery logs |
+| `EMAIL_LOG_RETENTION_DAYS` | `7` | Retention of email notification logs |
+
+### Resource limits and reservations (`*_CPU_LIMIT`, `*_MEM_LIMIT`, `*_CPU_RESERVATION`, `*_MEM_RESERVATION`)
+
+Every container has hard CPU/memory/pids caps (`deploy.resources.limits`) and
+soft CPU/memory reservations (`deploy.resources.reservations`), tunable per
+service via environment variables — CPU in cores (fractional allowed), memory
+in `b`/`k`/`m`/`g`.  Defaults are shown below; adjust to your host size.
+
+| Service | Limit defaults | Reservation defaults |
+|---------|----------------|----------------------|
+| `migrator` | `1.0` / `1g` | `0.1` / `256m` |
+| `api` | `2.0` / `2g` | `0.25` / `512m` |
+| `worker` | `2.0` / `2g` | `0.25` / `512m` |
+| `beat-worker` | `0.5` / `512m` | `0.1` / `128m` |
+| `web` | `1.0` / `512m` | `0.1` / `128m` |
+| `space` | `1.0` / `512m` | `0.1` / `128m` |
+| `admin` | `1.0` / `512m` | `0.1` / `128m` |
+| `live` | `1.0` / `512m` | `0.1` / `128m` |
+| `plane-proxy` | `1.0` / `256m` | `0.1` / `64m` |
+| `plane-db` | `2.0` / `2g` | `0.25` / `512m` |
+| `plane-redis` | `1.0` / `512m` | `0.1` / `128m` |
+| `plane-mq` | `1.0` / `1g` | `0.1` / `256m` |
+| `plane-minio` | `2.0` / `1g` | `0.1` / `256m` |
+
+The variable names follow the pattern `<SERVICE>_CPU_LIMIT`,
+`<SERVICE>_MEM_LIMIT`, `<SERVICE>_CPU_RESERVATION`,
+`<SERVICE>_MEM_RESERVATION` (see `.env.example` for the exact list).
 
 ```dotenv
 LIVE_CPU_LIMIT=1.0
@@ -653,6 +786,16 @@ LIVE_MEM_LIMIT=512m
 
 > The `pids` limit is a fixed per-service value in `docker-compose.yml` and is
 > not exposed as an environment variable.
+
+### Container runtime and logging
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `RESTART_POLICY` | `unless-stopped` | Restart policy for long-running services |
+| `STOP_GRACE_PERIOD` | `30s` | Graceful shutdown timeout for app workers/MQ |
+| `LOG_DRIVER` | `json-file` | Docker logging driver |
+| `LOG_MAX_SIZE` | `10m` | Max size per log file (rotation) |
+| `LOG_MAX_FILE` | `5` | Number of rotated log files kept |
 
 ---
 
@@ -837,18 +980,18 @@ CADDY_SITE_ADDRESS=:80     # always :80 in this setup
 
 | | |
 |---|---|
-| **Default** | `0.0.0.0/0` |
+| **Default** | `private_ranges` |
 | **Used by** | `plane-proxy` |
 
-CIDR range of trusted reverse proxies from which Caddy will trust the
-`X-Forwarded-For` and `X-Real-IP` headers.  The default (all IPs) is safe
-because `plane-proxy` is never accessible from the public Internet — only
-from the system nginx on loopback.
-
-For a more restrictive setup:
+Space-separated CIDRs / keywords of proxy sources whose `X-Forwarded-For`
+and `X-Real-IP` headers Caddy trusts.  `private_ranges` covers the Docker
+bridge over which host nginx reaches `plane-proxy`, without trusting every
+source.  If you add a CDN or load balancer in front of nginx, append its
+ranges and raise `NUM_PROXIES` by one per extra hop.
 
 ```dotenv
-TRUSTED_PROXIES=127.0.0.1/32    # trust loopback only
+TRUSTED_PROXIES=private_ranges
+TRUSTED_PROXIES=private_ranges 203.0.113.0/24   # example with extra LB
 ```
 
 ### `CERT_EMAIL`, `CERT_ACME_CA`, `CERT_ACME_DNS`
@@ -911,6 +1054,17 @@ BACKUP_RETENTION_DAYS=30     # keep one month
 BACKUP_RETENTION_DAYS=0      # never prune automatically
 ```
 
+### `BACKUP_HELPER_IMAGE`
+
+| | |
+|---|---|
+| **Required** | No |
+| **Default** | `alpine:3.23` |
+| **Used by** | `setup.sh backup`, `setup.sh restore` |
+
+Minimal container image used to `tar`/`untar` the object-storage volume
+(`<project>_miniodata`).  Override for air-gapped or mirrored registries.
+
 ---
 
 ## 15. Quick-start checklist
@@ -928,10 +1082,17 @@ first `docker compose up`:
 | `MINIO_ROOT_PASSWORD` | Object storage admin password |
 | `AWS_ACCESS_KEY_ID` | Must equal `MINIO_ROOT_USER` when `USE_MINIO=1` |
 | `AWS_SECRET_ACCESS_KEY` | Must equal `MINIO_ROOT_PASSWORD` when `USE_MINIO=1` |
-| `DOMAIN_NAME` | nginx `server_name` and CORS |
+| `DOMAIN_NAME` | nginx `server_name`, CORS and `ALLOWED_HOSTS` |
 | `WEB_URL` | Absolute URL base for links, CORS, Next.js API target |
 | `CORS_ALLOWED_ORIGINS` | Browser API access control |
+| `ALLOWED_HOSTS` | Host header allow-list (include domain, localhost, 127.0.0.1, api) |
+| `MINIO_ENDPOINT_SSL` | `1` for HTTPS deployments (presigned URL scheme) |
 | `LISTEN_HTTP_PORT` | Port on which Caddy is reachable from nginx |
+| `NGINX_CLIENT_MAX_BODY_SIZE` | nginx body limit (≥ `FILE_SIZE_LIMIT`) |
 
 Variables with a `CHANGE_ME_` default in `.env.example` will cause the stack
-to fail or be insecure if left unchanged.
+to fail or be insecure if left unchanged.  Existing `.env` files created by
+older versions keep working through Compose defaults; compare with
+`.env.example` after each wrapper update to pick up new security settings
+(`ALLOWED_HOSTS`, `NUM_PROXIES`, `TRUSTED_PROXIES`, `MINIO_ENDPOINT_SSL=1`,
+rate limits, webhook allow-lists).

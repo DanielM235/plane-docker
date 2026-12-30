@@ -13,7 +13,12 @@ Plane CE installation.
 4. [SMTP / email not working](#4-smtp--email-not-working)
 5. [Reset the admin password without email](#5-reset-the-admin-password-without-email)
 6. [General debugging commands](#6-general-debugging-commands)
-7. [Redis — "Memory overcommit must be enabled!"](#7-redis--memory-overcommit-must-be-enabled)
+7. [Redis/Valkey — "Memory overcommit must be enabled!"](#7-redis--memory-overcommit-must-be-enabled)
+8. [Object storage after the MinIO → Silo switch](#8-object-storage-after-the-minio--silo-switch)
+9. [RabbitMQ 4.2 upgrade notes](#9-rabbitmq-42-upgrade-notes)
+10. [HTTP 400 DisallowedHost / ALLOWED_HOSTS](#10-http-400-disallowedhost--allowed_hosts)
+11. [Presigned links use http:// on an HTTPS site](#11-presigned-links-use-http-on-an-https-site)
+12. [HTTP 413 Request Entity Too Large](#12-http-413-request-entity-too-large)
 
 ---
 
@@ -403,3 +408,113 @@ docker compose restart plane-redis
 
 `./setup.sh install` now warns about this too when it detects the value is
 not `1`.
+
+---
+
+## 8. Object storage after the MinIO → Silo switch
+
+### Symptom
+
+`docker compose pull` fails for `minio/minio`, or the old image cannot be
+pulled after recreating containers.
+
+### Fix
+
+Upstream removed the `minio` Docker Hub organization.  This repository now
+uses Plane's replacement, `pgsty/silo`:
+
+```dotenv
+MINIO_TAG=RELEASE.2026-10-15T00-00-00Z
+```
+
+The service name (`plane-minio`), existing `miniodata` volume, `/data` mount
+path and `MINIO_*`/`AWS_*` credentials are unchanged, and Silo reads the
+existing MinIO data format directly.  Verify with:
+
+```bash
+docker compose logs --tail=50 plane-minio
+docker compose exec plane-minio curl -fsS http://127.0.0.1:9000/minio/health/live
+```
+
+If you see auth failures, confirm `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`
+match `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` in `.env`.
+
+---
+
+## 9. RabbitMQ 4.2 upgrade notes
+
+The broker moved from the EOL 3.13 line to `rabbitmq:4.2.9-management-alpine`.
+The data directory upgrade is **one-way**: once 4.2 opens `mqdata`, 3.13 can
+no longer read it.
+
+- Queue messages are ephemeral; after upgrading, restart `worker` and
+  `beat-worker` once (`docker compose restart worker beat-worker`) so Celery
+  re-creates delayed-delivery queues.  `./setup.sh upgrade` recreates the
+  containers automatically.
+- To roll back to 3.13, restore a snapshot of the `mqdata` volume (or remove
+  it and let the broker recreate an empty volume).  The plane-db and
+  miniodata backups taken by `./setup.sh upgrade` remain valid.
+- Verify consumers with:
+
+```bash
+docker compose exec plane-mq rabbitmqctl list_queues name type consumers messages
+```
+
+---
+
+## 10. HTTP 400 DisallowedHost / ALLOWED_HOSTS
+
+### Symptom
+
+API responses return `400 Bad Request` and Django logs
+`Invalid HTTP_HOST header: '...'`.
+
+### Fix
+
+Ensure `ALLOWED_HOSTS` in `.env` contains the public `DOMAIN_NAME` (and
+`localhost,127.0.0.1,api`).  `./setup.sh install --domain <domain>` writes it
+automatically; for an existing `.env`:
+
+```dotenv
+ALLOWED_HOSTS=plane.example.com,localhost,127.0.0.1,api
+```
+
+Restart `api`, `worker`, `beat-worker` and `migrator` after changing it.  If
+you access Plane through an additional hostname (internal alias, alternate
+domain), add it to `ALLOWED_HOSTS` and `CORS_ALLOWED_ORIGINS` as well.
+
+---
+
+## 11. Presigned links use http:// on an HTTPS site
+
+### Symptom
+
+Downloads/uploads fail with mixed-content errors in the browser, and
+attachment links start with `http://` while Plane is served over HTTPS.
+
+### Fix
+
+Set `MINIO_ENDPOINT_SSL=1` in `.env` and restart the stack
+(`docker compose up -d --force-recreate`).  `setup.sh install --domain` sets
+it for HTTPS deployments; `setup.sh start`/`upgrade` warn when it is `0` while
+`WEB_URL` is `https://`.
+
+This affects only browser-facing presigned URLs; the internal
+`AWS_S3_ENDPOINT_URL` remains plain HTTP on the Docker network.
+
+---
+
+## 12. HTTP 413 Request Entity Too Large
+
+nginx enforces `client_max_body_size` before requests reach Caddy/Plane.
+The rendered value comes from `NGINX_CLIENT_MAX_BODY_SIZE` (default `10m`) in
+the nginx site block, while `FILE_SIZE_LIMIT` (bytes) is enforced by Caddy
+and Django.
+
+Keep `NGINX_CLIENT_MAX_BODY_SIZE` strictly greater than `FILE_SIZE_LIMIT`
+(multipart overhead included), update `.env` if needed, re-render the nginx
+site block, and reload nginx:
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```

@@ -19,11 +19,25 @@ internals.  This repository therefore pins an explicit, tested upgrade path:
 
 | Step | From | To | Notes |
 |------|------|----|-------|
-| — | — | `v1.2.3` | Current baseline (this config's `.env.example` default) |
+| — | — | `v1.2.3` | Migration baseline for existing installs (fresh installs default to `v1.5.3`) |
 | 1 | `v1.2.3` | `v1.3.0` | Visual redesign; security hardening (see notes) |
 | 2 | `v1.3.0` | `v1.3.1` | Security patch release (see notes) |
 | 3 | `v1.3.1` | `v1.4.0` | Django 4.2 → 5.2; large security batch |
-| 4 | `v1.4.0` | `v1.4.1` | Latest stable; security patch release |
+| 4 | `v1.4.0` | `v1.4.1` | Security and bug-fix release |
+| 5 | `v1.4.1` | `v1.4.2` | Frontend stale-chunk reload fix |
+| 6 | `v1.4.2` | `v1.4.3` | Security fixes; MinIO image → `pgsty/silo` |
+| 7 | `v1.4.3` | `v1.5.0` | UI refresh; web/admin use Caddy; large security batch |
+| 8 | `v1.5.0` | `v1.5.1` | Security fixes; OAuth enable flags |
+| 9 | `v1.5.1` | `v1.5.2` | Security fixes; `NUM_PROXIES` / `APP_VERSION` |
+| 10 | `v1.5.2` | `v1.5.3` | Latest stable; security fixes; god-mode re-login |
+
+> **Ancillary services in this wrapper:** the Compose file now runs
+> `pgsty/silo` (storage-compatible with MinIO, same `miniodata` volume and
+> `/data` mount), `valkey/valkey` (Redis-compatible, same uid 999 / RDB data)
+> and RabbitMQ 4.2 instead of the EOL 3.13 line.  The RabbitMQ 4.2 data
+> directory upgrade is **one-way**: queued Celery tasks are ephemeral and the
+> broker recreates them, but snapshot the `mqdata` volume before upgrading a
+> production instance if you may need to return to RabbitMQ 3.13.
 
 The canonical order is stored in [`releases/order.txt`](../releases/order.txt)
 and is consumed automatically by `./setup.sh upgrade`.  Each step has a
@@ -64,8 +78,9 @@ On your workstation, with Docker and Docker Compose v2 installed:
 git clone <your-repo-url> plane-docker && cd plane-docker
 ./setup.sh install --project-name plane-migtest --domain plane.local --port 8091
 
-# 2. Set the baseline explicitly (the default is already v1.2.3).
-#    Check: grep APP_RELEASE .env
+# 2. Set the baseline explicitly (fresh installs default to v1.5.3).
+sed -i 's|^APP_RELEASE=.*|APP_RELEASE=v1.2.3|' .env
+grep APP_RELEASE .env
 
 # 3. (Optional) seed a minimal amount of real data through the UI so the
 #    backup/restore and migration steps are exercised with content.
@@ -141,6 +156,12 @@ know **before** applying that step:
 - [`v1.3.1`](releases/v1.3.1.md)
 - [`v1.4.0`](releases/v1.4.0.md)
 - [`v1.4.1`](releases/v1.4.1.md)
+- [`v1.4.2`](releases/v1.4.2.md)
+- [`v1.4.3`](releases/v1.4.3.md)
+- [`v1.5.0`](releases/v1.5.0.md)
+- [`v1.5.1`](releases/v1.5.1.md)
+- [`v1.5.2`](releases/v1.5.2.md)
+- [`v1.5.3`](releases/v1.5.3.md)
 
 ---
 

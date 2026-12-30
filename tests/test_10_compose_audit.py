@@ -114,15 +114,89 @@ class TestHardening:
         first-boot chown/chmod/su-exec privilege switch."""
         assert compose["services"]["plane-db"].get("user") == "postgres"
 
-    def test_redis_runs_as_redis_user(self, compose):
-        assert compose["services"]["plane-redis"].get("user") == "redis"
+    def test_redis_runs_as_valkey_user(self, compose):
+        assert compose["services"]["plane-redis"].get("user") == "valkey"
 
-    @pytest.mark.parametrize("service", ["api", "worker", "beat-worker", "migrator"])
+    @pytest.mark.parametrize(
+        "service",
+        ["api", "worker", "beat-worker", "migrator", "web", "space", "admin", "live"],
+    )
     def test_backend_runs_non_root(self, compose, service):
         user = compose["services"][service].get("user")
         assert user and user not in ("root", "0"), (
             f"{service} must run as a non-root user, got {user!r}"
         )
+
+    @pytest.mark.parametrize("service", ALL_SERVICES)
+    def test_read_only_root_filesystem(self, compose, service):
+        assert compose["services"][service].get("read_only") is True, (
+            f"{service} should run with read_only: true"
+        )
+
+    @pytest.mark.parametrize("service", ALL_SERVICES)
+    def test_container_hostname_set(self, compose, service):
+        hostname = compose["services"][service].get("hostname", "")
+        assert "${COMPOSE_PROJECT_NAME}" in hostname, (
+            f"{service} must set hostname with the project prefix"
+        )
+
+    @pytest.mark.parametrize("service", ALL_SERVICES)
+    def test_logging_rotation_configured(self, compose, service):
+        logging = compose["services"][service].get("logging")
+        assert logging, f"{service} must configure logging rotation"
+
+    @pytest.mark.parametrize("service", ALL_SERVICES)
+    def test_resource_reservations_configured(self, compose, service):
+        reservations = (
+            compose["services"][service]
+            .get("deploy", {})
+            .get("resources", {})
+            .get("reservations", {})
+        )
+        assert "cpus" in reservations and "memory" in reservations, (
+            f"{service} must define CPU and memory reservations"
+        )
+
+
+class TestServiceImagesAndSecurityDefaults:
+    """Ancillary images and security-sensitive defaults must stay hardened."""
+
+    def test_minio_replaced_by_silo(self, compose):
+        image = compose["services"]["plane-minio"]["image"]
+        assert "pgsty/silo" in image
+        assert "minio/minio" not in image
+        assert ":latest" not in image
+
+    def test_no_floating_latest_image_tag(self, compose):
+        for name, svc in compose["services"].items():
+            image = svc.get("image", "")
+            assert not image.endswith(":latest"), f"{name} uses a floating latest tag"
+
+    def test_redis_uses_valkey(self, compose):
+        assert "valkey" in compose["services"]["plane-redis"]["image"]
+
+    def test_api_security_env(self, compose):
+        env = _env(compose["services"]["api"])
+        for key in (
+            "NUM_PROXIES",
+            "ALLOWED_HOSTS",
+            "API_KEY_RATE_LIMIT",
+            "AUTHENTICATION_RATE_LIMIT",
+            "WEBHOOK_ALLOWED_IPS",
+            "WEBHOOK_ALLOWED_HOSTS",
+            "MINIO_ENDPOINT_SSL",
+            "SIGNED_URL_EXPIRATION",
+        ):
+            assert key in env, f"api is missing security variable {key}"
+
+    def test_proxy_trusted_proxies_restricted(self, compose):
+        trusted = _env(compose["services"]["plane-proxy"])["TRUSTED_PROXIES"]
+        assert "private_ranges" in trusted
+        assert "0.0.0.0/0" not in trusted
+
+    def test_proxy_waits_for_live(self, compose):
+        deps = compose["services"]["plane-proxy"].get("depends_on", {})
+        assert deps.get("live", {}).get("condition") == "service_healthy"
 
 
 class TestSecurityDocs:

@@ -182,8 +182,8 @@ docker compose up -d --force-recreate api worker beat-worker migrator
 ```
 
 > If you absolutely must change `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`,
-> you must re-initialise the MinIO volume (destroys metadata credentials —
-> **not** the objects).  Prefer rotating the access key instead.
+> you must re-initialise the Silo (formerly MinIO) volume (destroys metadata
+> credentials — **not** the objects).  Prefer rotating the access key instead.
 
 ---
 

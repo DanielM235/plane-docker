@@ -13,7 +13,19 @@ import pytest
 PROJECT_ROOT = Path("/project")
 RELEASES_DIR = PROJECT_ROOT / "releases"
 
-EXPECTED_ORDER = ["v1.2.3", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1"]
+EXPECTED_ORDER = [
+    "v1.2.3",
+    "v1.3.0",
+    "v1.3.1",
+    "v1.4.0",
+    "v1.4.1",
+    "v1.4.2",
+    "v1.4.3",
+    "v1.5.0",
+    "v1.5.1",
+    "v1.5.2",
+    "v1.5.3",
+]
 
 
 def _read_order() -> list[str]:
@@ -46,7 +58,21 @@ class TestReleaseEnvFiles:
 
 
 class TestMigrationDocs:
-    @pytest.mark.parametrize("version", ["v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1"])
+    @pytest.mark.parametrize(
+        "version",
+        [
+            "v1.3.0",
+            "v1.3.1",
+            "v1.4.0",
+            "v1.4.1",
+            "v1.4.2",
+            "v1.4.3",
+            "v1.5.0",
+            "v1.5.1",
+            "v1.5.2",
+            "v1.5.3",
+        ],
+    )
     def test_release_doc_exists(self, version):
         path = PROJECT_ROOT / "docs" / "releases" / f"{version}.md"
         assert path.exists(), f"missing release notes: {path}"

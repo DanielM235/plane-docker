@@ -16,7 +16,7 @@ import re
 
 import pytest
 
-from support import env_value, run_setup
+from support import env_value, run_setup, set_env_value
 
 
 # ================================================================
@@ -112,6 +112,15 @@ class TestInstallEnvCreation:
         r = run_setup(workspace, "install")
         assert r.returncode == 0, f"install should exit 0\n{r.stderr}"
 
+    def test_env_file_is_mode_600(self, workspace):
+        run_setup(workspace, "install")
+        mode = (workspace / ".env").stat().st_mode & 0o777
+        assert mode == 0o600, f".env must be mode 600 (contains secrets), got {oct(mode)}"
+
+    def test_default_release_is_latest_stable(self, workspace):
+        run_setup(workspace, "install")
+        assert env_value(workspace, "APP_RELEASE") == "v1.5.3"
+
 
 class TestInstallOptions:
     """install options override the correct .env variables."""
@@ -135,6 +144,30 @@ class TestInstallOptions:
     def test_domain_sets_cors_allowed_origins(self, workspace):
         run_setup(workspace, "install", "--domain", "acme.example.com")
         assert env_value(workspace, "CORS_ALLOWED_ORIGINS") == "https://acme.example.com"
+
+    def test_domain_sets_allowed_hosts(self, workspace):
+        run_setup(workspace, "install", "--domain", "acme.example.com")
+        assert env_value(workspace, "ALLOWED_HOSTS") == "acme.example.com,localhost,127.0.0.1,api"
+
+    def test_domain_enables_minio_endpoint_ssl(self, workspace):
+        run_setup(workspace, "install", "--domain", "acme.example.com")
+        assert env_value(workspace, "MINIO_ENDPOINT_SSL") == "1"
+
+    def test_domain_appends_missing_allowed_hosts(self, workspace):
+        """Older .env files may predate ALLOWED_HOSTS; --domain must add it."""
+        (workspace / ".env").write_text(
+            "COMPOSE_PROJECT_NAME=old-proj\nDOMAIN_NAME=old.example.com\n"
+        )
+        run_setup(workspace, "install", "--domain", "new.example.com")
+        assert env_value(workspace, "ALLOWED_HOSTS") == "new.example.com,localhost,127.0.0.1,api"
+
+    def test_start_warns_on_https_without_minio_ssl(self, workspace):
+        run_setup(workspace, "install", "--port", "8080")
+        set_env_value(workspace, "WEB_URL", "https://plane.example.com")
+        set_env_value(workspace, "MINIO_ENDPOINT_SSL", "0")
+        r = run_setup(workspace, "start")
+        assert r.returncode == 0
+        assert "MINIO_ENDPOINT_SSL" in (r.stdout + r.stderr)
 
     def test_port_long_flag(self, workspace):
         run_setup(workspace, "install", "--port", "9099")

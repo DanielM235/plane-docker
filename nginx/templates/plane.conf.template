@@ -1,66 +1,98 @@
-# Plane server block template
+# Plane — production nginx site block (Debian 12 system nginx + Certbot)
 #
-# Variables (expanded at runtime via envsubst or sed):
-#   ${NGINX_SERVER_NAME}  — domain served (e.g. plane.example.com)
-#   ${NGINX_PROXY_PASS}   — upstream for plane-proxy (e.g. http://127.0.0.1:8080)
+# Variables expanded with envsubst:
+#   ${NGINX_SERVER_NAME}           public hostname (e.g. plane.example.com)
+#   ${NGINX_PROXY_PASS}            upstream plane-proxy URL (e.g. http://127.0.0.1:8091)
+#   ${NGINX_CLIENT_MAX_BODY_SIZE}  request body limit (e.g. 10m; >= FILE_SIZE_LIMIT)
 #
-# Production installation on Debian 12:
-#   1. Install dependencies:
-#        sudo apt install nginx
-#   2. Render this template:
+# One-time setup on the host:
+#   1. Install the shared WebSocket map:
+#        sudo install -D -m 644 nginx/snippets/00-plane-map.conf \
+#          /etc/nginx/conf.d/00-plane-map.conf
+#   2. Obtain a certificate before enabling this file (or bootstrap with
+#      nginx/templates/plane-http.conf.template first):
+#        sudo mkdir -p /var/www/html
+#        sudo certbot certonly --webroot -w /var/www/html -d plane.example.com
+#   3. Render this template:
 #        export NGINX_SERVER_NAME=plane.example.com
-#        export NGINX_PROXY_PASS=http://127.0.0.1:8080
-#        envsubst '${NGINX_SERVER_NAME} ${NGINX_PROXY_PASS}' \
+#        export NGINX_PROXY_PASS=http://127.0.0.1:8091
+#        export NGINX_CLIENT_MAX_BODY_SIZE=10m
+#        envsubst '${NGINX_SERVER_NAME} ${NGINX_PROXY_PASS} ${NGINX_CLIENT_MAX_BODY_SIZE}' \
 #          < nginx/templates/plane.conf.template \
 #          > /etc/nginx/sites-available/plane
-#   3. Enable the site:
 #        sudo ln -sf /etc/nginx/sites-available/plane \
 #                    /etc/nginx/sites-enabled/plane
 #        sudo nginx -t && sudo systemctl reload nginx
 #
-# Test container:
-#   The nginx official image picks up *.template files from
-#   /etc/nginx/templates/ and writes the rendered result to
-#   /etc/nginx/conf.d/ automatically — the template is mounted
-#   in docker-compose.test.yml.
+# Debian 12 ships nginx 1.22, which uses `listen ... ssl http2`.
+# On nginx >= 1.25.1 you may replace it with `listen 443 ssl;` + `http2 on;`.
 
 server {
     listen 80;
     server_name ${NGINX_SERVER_NAME};
+    server_tokens off;
+
+    # Keep ACME HTTP-01 renewal working while redirecting everything else.
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/html;
+        default_type "text/plain";
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name ${NGINX_SERVER_NAME};
+    server_tokens off;
+
+    # Certbot / Let's Encrypt certificate layout.
+    ssl_certificate     /etc/letsencrypt/live/${NGINX_SERVER_NAME}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${NGINX_SERVER_NAME}/privkey.pem;
+    include             /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam         /etc/letsencrypt/ssl-dhparams.pem;
 
     # -------------------------------------------------------
-    # Security headers
+    # Security headers (HSTS is only sent on the TLS listener)
     # -------------------------------------------------------
-    add_header X-Content-Type-Options  "nosniff"         always;
-    add_header X-Frame-Options         "SAMEORIGIN"      always;
-    add_header X-XSS-Protection        "1; mode=block"   always;
-    add_header Referrer-Policy         "no-referrer-when-downgrade" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options    "nosniff" always;
+    add_header X-Frame-Options           "SAMEORIGIN" always;
+    add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy        "camera=(), microphone=(), geolocation=()" always;
 
     # -------------------------------------------------------
-    # Proxy settings shared by all location blocks
+    # Proxy settings — all traffic goes to plane-proxy (Caddy)
     # -------------------------------------------------------
-    # Do NOT forward the upstream Server header — let nginx-test / system nginx
-    # control it via server_tokens off (hides version number).
-    proxy_hide_header  Server;
-    proxy_set_header  Host              $http_host;
-    proxy_set_header  X-Real-IP        $remote_addr;
-    proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;
-    proxy_set_header  X-Forwarded-Proto $scheme;
+    proxy_hide_header Server;
+    proxy_hide_header X-Powered-By;
+    # Drop upstream copies so our security headers are the only ones sent.
+    proxy_hide_header X-Frame-Options;
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header X-XSS-Protection;
 
-    # WebSocket support (needed for /live/ and collaboration features)
     proxy_http_version 1.1;
-    proxy_set_header   Upgrade    $http_upgrade;
-    proxy_set_header   Connection "upgrade";
+    proxy_set_header Host              $http_host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host  $host;
+    proxy_set_header X-Forwarded-Port  $server_port;
+    proxy_set_header Upgrade           $http_upgrade;
+    proxy_set_header Connection        $connection_upgrade;
 
-    proxy_read_timeout 300s;
-    proxy_send_timeout 300s;
+    # Plane AI / agent runs / MCP use server-sent events; do not buffer.
+    proxy_buffering off;
+    proxy_cache off;
     proxy_connect_timeout 60s;
+    proxy_send_timeout 300s;
+    proxy_read_timeout 300s;
 
-    # -------------------------------------------------------
-    # All traffic → Plane internal proxy (Caddy)
-    # The Caddy proxy handles routing to web / api / space /
-    # admin / live / minio based on path prefix.
-    # -------------------------------------------------------
+    # Must be >= FILE_SIZE_LIMIT (bytes) plus multipart overhead.
+    client_max_body_size ${NGINX_CLIENT_MAX_BODY_SIZE};
+
     location / {
         proxy_pass ${NGINX_PROXY_PASS};
     }

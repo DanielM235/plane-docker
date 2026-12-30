@@ -9,9 +9,10 @@ initialise a **brand-new volume** (initdb + first start) with no admin
 rights at all.
 
 This test talks to the Docker daemon through the mounted socket, creates a
-fresh named volume, boots `postgres:15.7-alpine` as `postgres` with all
-capabilities dropped, and asserts it reaches "ready to accept connections".
-It is skipped automatically when the Docker socket is not available.
+fresh named volume, boots `postgres:15.20-alpine` as `postgres` with all
+capabilities dropped and a read-only root filesystem (matching the Compose
+service), and asserts it reaches "ready to accept connections".  It is
+skipped automatically when the Docker socket is not available.
 """
 
 import os
@@ -21,7 +22,7 @@ import uuid
 import pytest
 
 DOCKER_SOCKET = "/var/run/docker.sock"
-POSTGRES_IMAGE = "postgres:15.7-alpine"
+POSTGRES_IMAGE = "postgres:15.20-alpine"
 
 
 def _make_client():
@@ -60,9 +61,13 @@ class TestDatabaseFirstBoot:
                 detach=True,
                 name=container_name,
                 # Exactly what docker-compose.yml does for plane-db:
-                # run as the non-root postgres user with all caps dropped.
+                # run as the non-root postgres user with all caps dropped and
+                # a read-only root filesystem (writable tmpfs for /tmp and the
+                # unix-socket directory).
                 user="postgres",
                 cap_drop=["ALL"],
+                read_only=True,
+                tmpfs={"/tmp": "", "/var/run/postgresql": ""},
                 environment={
                     "POSTGRES_PASSWORD": "smoke-test-pass",
                     "POSTGRES_USER": "plane",

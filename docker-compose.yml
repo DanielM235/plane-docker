@@ -17,6 +17,87 @@
 
 name: ${COMPOSE_PROJECT_NAME:-plane-prod}
 
+# Shared log rotation for every container (prevents unbounded disk growth).
+x-logging: &default-logging
+  driver: ${LOG_DRIVER:-json-file}
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: "${LOG_MAX_FILE:-5}"
+
+# Shared environment for the Django backend services (api, worker, beat-worker,
+# migrator).  Every value can be overridden from .env.
+x-app-env: &app-env
+  DEBUG: ${DEBUG:-0}
+  SECRET_KEY: ${SECRET_KEY}
+  LIVE_SERVER_SECRET_KEY: ${LIVE_SERVER_SECRET_KEY}
+  GUNICORN_WORKERS: ${GUNICORN_WORKERS:-2}
+  DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-plane}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-plane-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-plane}}
+  POSTGRES_HOST: ${POSTGRES_HOST:-plane-db}
+  POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+  POSTGRES_USER: ${POSTGRES_USER:-plane}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+  POSTGRES_DB: ${POSTGRES_DB:-plane}
+  REDIS_URL: ${REDIS_URL:-redis://${REDIS_HOST:-plane-redis}:${REDIS_PORT:-6379}/}
+  REDIS_HOST: ${REDIS_HOST:-plane-redis}
+  REDIS_PORT: ${REDIS_PORT:-6379}
+  REDIS_SSL_CERT_REQS: ${REDIS_SSL_CERT_REQS:-required}
+  REDIS_SSL_CA_CERTS: ${REDIS_SSL_CA_CERTS:-}
+  AMQP_URL: ${AMQP_URL:-amqp://${RABBITMQ_DEFAULT_USER:-plane}:${RABBITMQ_DEFAULT_PASS}@${RABBITMQ_HOST:-plane-mq}:${RABBITMQ_PORT:-5672}/${RABBITMQ_DEFAULT_VHOST:-plane}}
+  RABBITMQ_HOST: ${RABBITMQ_HOST:-plane-mq}
+  RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
+  RABBITMQ_USER: ${RABBITMQ_DEFAULT_USER:-plane}
+  RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS}
+  RABBITMQ_VHOST: ${RABBITMQ_DEFAULT_VHOST:-plane}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  AWS_S3_BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-uploads}
+  AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-http://plane-minio:9000}
+  USE_MINIO: ${USE_MINIO:-1}
+  MINIO_ENDPOINT_SSL: ${MINIO_ENDPOINT_SSL:-0}
+  SIGNED_URL_EXPIRATION: ${SIGNED_URL_EXPIRATION:-3600}
+  FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-5242880}
+  HARD_DELETE_AFTER_DAYS: ${HARD_DELETE_AFTER_DAYS:-60}
+  API_ACTIVITY_LOG_RETENTION_DAYS: ${API_ACTIVITY_LOG_RETENTION_DAYS:-14}
+  WEBHOOK_LOG_RETENTION_DAYS: ${WEBHOOK_LOG_RETENTION_DAYS:-14}
+  EMAIL_LOG_RETENTION_DAYS: ${EMAIL_LOG_RETENTION_DAYS:-7}
+  ALLOWED_HOSTS: ${ALLOWED_HOSTS:-${DOMAIN_NAME:-localhost},localhost,127.0.0.1,api}
+  NUM_PROXIES: ${NUM_PROXIES:-2}
+  API_KEY_RATE_LIMIT: ${API_KEY_RATE_LIMIT:-60/minute}
+  AUTHENTICATION_RATE_LIMIT: ${AUTHENTICATION_RATE_LIMIT:-10/minute}
+  WEBHOOK_ALLOWED_IPS: ${WEBHOOK_ALLOWED_IPS:-}
+  WEBHOOK_ALLOWED_HOSTS: ${WEBHOOK_ALLOWED_HOSTS:-}
+  WEBHOOK_DISALLOWED_DOMAINS: ${WEBHOOK_DISALLOWED_DOMAINS:-}
+  WEB_URL: ${WEB_URL:-http://localhost}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost}
+  EMAIL_BACKEND: ${EMAIL_BACKEND:-django.core.mail.backends.smtp.EmailBackend}
+  EMAIL_HOST: ${EMAIL_HOST:-}
+  EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+  EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+  EMAIL_PORT: ${EMAIL_PORT:-587}
+  EMAIL_USE_TLS: ${EMAIL_USE_TLS:-1}
+  EMAIL_USE_SSL: ${EMAIL_USE_SSL:-0}
+  EMAIL_FROM: ${EMAIL_FROM:-noreply@example.com}
+  GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+  GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GITLAB_CLIENT_ID: ${GITLAB_CLIENT_ID:-}
+  GITLAB_CLIENT_SECRET: ${GITLAB_CLIENT_SECRET:-}
+  GITEA_HOST: ${GITEA_HOST:-}
+  GITEA_CLIENT_ID: ${GITEA_CLIENT_ID:-}
+  GITEA_CLIENT_SECRET: ${GITEA_CLIENT_SECRET:-}
+  SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
+  SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
+  ENABLE_SIGNUP: ${ENABLE_SIGNUP:-1}
+  ENABLE_EMAIL_PASSWORD: ${ENABLE_EMAIL_PASSWORD:-1}
+  ENABLE_MAGIC_LINK_LOGIN: ${ENABLE_MAGIC_LINK_LOGIN:-0}
+  DISABLE_WORKSPACE_CREATION: ${DISABLE_WORKSPACE_CREATION:-0}
+  IS_GOOGLE_ENABLED: ${IS_GOOGLE_ENABLED:-0}
+  IS_GITHUB_ENABLED: ${IS_GITHUB_ENABLED:-0}
+  IS_GITLAB_ENABLED: ${IS_GITLAB_ENABLED:-0}
+  IS_GITEA_ENABLED: ${IS_GITEA_ENABLED:-0}
+
 services:
 
   # ----------------------------------------------------------
@@ -26,22 +107,12 @@ services:
     image: ${DOCKERHUB_USER:-makeplane}/plane-backend:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-migrator
+    hostname: ${COMPOSE_PROJECT_NAME}-migrator
     # Run as a non-root user (the upstream image defaults to root).
     user: nobody
     command: ./bin/docker-entrypoint-migrator.sh
     environment:
-      DEBUG: ${DEBUG:-0}
-      SECRET_KEY: ${SECRET_KEY}
-      LIVE_SERVER_SECRET_KEY: ${LIVE_SERVER_SECRET_KEY}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-plane}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-plane-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-plane}
-      REDIS_URL: redis://${REDIS_HOST:-plane-redis}:${REDIS_PORT:-6379}/
-      AMQP_URL: amqp://${RABBITMQ_DEFAULT_USER:-plane}:${RABBITMQ_DEFAULT_PASS}@${RABBITMQ_HOST:-plane-mq}:${RABBITMQ_PORT:-5672}/${RABBITMQ_DEFAULT_VHOST:-plane}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
-      AWS_REGION: ${AWS_REGION:-us-east-1}
-      AWS_S3_BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-uploads}
-      AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-http://plane-minio:9000}
-      USE_MINIO: ${USE_MINIO:-1}
+      <<: *app-env
     depends_on:
       plane-db:
         condition: service_healthy
@@ -55,12 +126,20 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /code/plane/logs
+    logging: *default-logging
     deploy:
       resources:
         limits:
           cpus: "${MIGRATOR_CPU_LIMIT:-1.0}"
           memory: "${MIGRATOR_MEM_LIMIT:-1g}"
           pids: 128
+        reservations:
+          cpus: "${MIGRATOR_CPU_RESERVATION:-0.1}"
+          memory: ${MIGRATOR_MEM_RESERVATION:-256m}
     restart: on-failure
 
   # ----------------------------------------------------------
@@ -70,41 +149,12 @@ services:
     image: ${DOCKERHUB_USER:-makeplane}/plane-backend:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-api
+    hostname: ${COMPOSE_PROJECT_NAME}-api
     # Run as a non-root user (the upstream image defaults to root).
     user: nobody
     command: ./bin/docker-entrypoint-api.sh
     environment:
-      DEBUG: ${DEBUG:-0}
-      GUNICORN_WORKERS: ${GUNICORN_WORKERS:-2}
-      SECRET_KEY: ${SECRET_KEY}
-      LIVE_SERVER_SECRET_KEY: ${LIVE_SERVER_SECRET_KEY}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-plane}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-plane-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-plane}
-      REDIS_URL: redis://${REDIS_HOST:-plane-redis}:${REDIS_PORT:-6379}/
-      AMQP_URL: amqp://${RABBITMQ_DEFAULT_USER:-plane}:${RABBITMQ_DEFAULT_PASS}@${RABBITMQ_HOST:-plane-mq}:${RABBITMQ_PORT:-5672}/${RABBITMQ_DEFAULT_VHOST:-plane}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
-      AWS_REGION: ${AWS_REGION:-us-east-1}
-      AWS_S3_BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-uploads}
-      AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-http://plane-minio:9000}
-      USE_MINIO: ${USE_MINIO:-1}
-      MINIO_ENDPOINT_SSL: ${MINIO_ENDPOINT_SSL:-0}
-      FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-5242880}
-      WEB_URL: ${WEB_URL:-http://localhost}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost}
-      EMAIL_BACKEND: ${EMAIL_BACKEND:-django.core.mail.backends.smtp.EmailBackend}
-      EMAIL_HOST: ${EMAIL_HOST:-}
-      EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
-      EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
-      EMAIL_PORT: ${EMAIL_PORT:-587}
-      EMAIL_USE_TLS: ${EMAIL_USE_TLS:-1}
-      EMAIL_USE_SSL: ${EMAIL_USE_SSL:-0}
-      EMAIL_FROM: ${EMAIL_FROM:-noreply@example.com}
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
-      SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
-      SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
-      GITLAB_CLIENT_ID: ${GITLAB_CLIENT_ID:-}
-      GITLAB_CLIENT_SECRET: ${GITLAB_CLIENT_SECRET:-}
+      <<: *app-env
     depends_on:
       migrator:
         condition: service_completed_successfully
@@ -122,10 +172,18 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /code/plane/logs
+      # collectstatic writes here at every api start
+      - /code/plane/static-assets
+    stop_grace_period: ${STOP_GRACE_PERIOD:-30s}
+    logging: *default-logging
     healthcheck:
       # plane-backend image has Python but not curl.
       # The API root "/" returns {"status":"OK"} — that is the health endpoint.
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/', timeout=5)\" || exit 1"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -136,7 +194,10 @@ services:
           cpus: "${API_CPU_LIMIT:-2.0}"
           memory: "${API_MEM_LIMIT:-2g}"
           pids: 256
-    restart: unless-stopped
+        reservations:
+          cpus: "${API_CPU_RESERVATION:-0.25}"
+          memory: ${API_MEM_RESERVATION:-512m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
   # worker — Celery background task worker
@@ -145,32 +206,13 @@ services:
     image: ${DOCKERHUB_USER:-makeplane}/plane-backend:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-worker
+    hostname: ${COMPOSE_PROJECT_NAME}-worker
     # Run as a non-root user so Celery no longer warns about superuser
-    # privileges.  /code is world-writable, so logs still work.
+    # privileges.
     user: nobody
     command: ./bin/docker-entrypoint-worker.sh
     environment:
-      DEBUG: ${DEBUG:-0}
-      SECRET_KEY: ${SECRET_KEY}
-      LIVE_SERVER_SECRET_KEY: ${LIVE_SERVER_SECRET_KEY}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-plane}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-plane-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-plane}
-      REDIS_URL: redis://${REDIS_HOST:-plane-redis}:${REDIS_PORT:-6379}/
-      AMQP_URL: amqp://${RABBITMQ_DEFAULT_USER:-plane}:${RABBITMQ_DEFAULT_PASS}@${RABBITMQ_HOST:-plane-mq}:${RABBITMQ_PORT:-5672}/${RABBITMQ_DEFAULT_VHOST:-plane}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
-      AWS_REGION: ${AWS_REGION:-us-east-1}
-      AWS_S3_BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-uploads}
-      AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-http://plane-minio:9000}
-      USE_MINIO: ${USE_MINIO:-1}
-      FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-5242880}
-      EMAIL_BACKEND: ${EMAIL_BACKEND:-django.core.mail.backends.smtp.EmailBackend}
-      EMAIL_HOST: ${EMAIL_HOST:-}
-      EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
-      EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
-      EMAIL_PORT: ${EMAIL_PORT:-587}
-      EMAIL_USE_TLS: ${EMAIL_USE_TLS:-1}
-      EMAIL_USE_SSL: ${EMAIL_USE_SSL:-0}
-      EMAIL_FROM: ${EMAIL_FROM:-noreply@example.com}
+      <<: *app-env
     depends_on:
       migrator:
         condition: service_completed_successfully
@@ -180,15 +222,23 @@ services:
         condition: service_healthy
       plane-mq:
         condition: service_healthy
+      plane-minio:
+        condition: service_healthy
     networks:
       - backend
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /code/plane/logs
+    stop_grace_period: ${STOP_GRACE_PERIOD:-30s}
+    logging: *default-logging
     healthcheck:
       # plane-backend ships pgrep; verify the Celery worker process is alive.
-      test: ["CMD-SHELL", "pgrep -x celery >/dev/null 2>&1 || exit 1"]
+      test: ["CMD", "pgrep", "-x", "celery"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -199,7 +249,10 @@ services:
           cpus: "${WORKER_CPU_LIMIT:-2.0}"
           memory: "${WORKER_MEM_LIMIT:-2g}"
           pids: 256
-    restart: unless-stopped
+        reservations:
+          cpus: "${WORKER_CPU_RESERVATION:-0.25}"
+          memory: ${WORKER_MEM_RESERVATION:-512m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
   # beat-worker — Celery beat (scheduled periodic tasks)
@@ -208,16 +261,12 @@ services:
     image: ${DOCKERHUB_USER:-makeplane}/plane-backend:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-beat-worker
+    hostname: ${COMPOSE_PROJECT_NAME}-beat-worker
     # Run as a non-root user (the upstream image defaults to root).
     user: nobody
     command: ./bin/docker-entrypoint-beat.sh
     environment:
-      DEBUG: ${DEBUG:-0}
-      SECRET_KEY: ${SECRET_KEY}
-      LIVE_SERVER_SECRET_KEY: ${LIVE_SERVER_SECRET_KEY}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-plane}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-plane-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-plane}
-      REDIS_URL: redis://${REDIS_HOST:-plane-redis}:${REDIS_PORT:-6379}/
-      AMQP_URL: amqp://${RABBITMQ_DEFAULT_USER:-plane}:${RABBITMQ_DEFAULT_PASS}@${RABBITMQ_HOST:-plane-mq}:${RABBITMQ_PORT:-5672}/${RABBITMQ_DEFAULT_VHOST:-plane}
+      <<: *app-env
     depends_on:
       migrator:
         condition: service_completed_successfully
@@ -227,15 +276,23 @@ services:
         condition: service_healthy
       plane-mq:
         condition: service_healthy
+      plane-minio:
+        condition: service_healthy
     networks:
       - backend
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /code/plane/logs
+    stop_grace_period: ${STOP_GRACE_PERIOD:-30s}
+    logging: *default-logging
     healthcheck:
       # Verify the Celery beat scheduler process is alive.
-      test: ["CMD-SHELL", "pgrep -x celery >/dev/null 2>&1 || exit 1"]
+      test: ["CMD", "pgrep", "-x", "celery"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -246,18 +303,27 @@ services:
           cpus: "${BEAT_WORKER_CPU_LIMIT:-0.5}"
           memory: "${BEAT_WORKER_MEM_LIMIT:-512m}"
           pids: 128
-    restart: unless-stopped
+        reservations:
+          cpus: "${BEAT_WORKER_CPU_RESERVATION:-0.1}"
+          memory: ${BEAT_WORKER_MEM_RESERVATION:-128m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
-  # web — Next.js frontend (main application)
+  # web — frontend (main application, served by Caddy since v1.5.0)
   # ----------------------------------------------------------
   web:
     image: ${DOCKERHUB_USER:-makeplane}/plane-frontend:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-web
+    hostname: ${COMPOSE_PROJECT_NAME}-web
+    user: nobody
     environment:
       NEXT_PUBLIC_API_BASE_URL: ${WEB_URL:-http://localhost}
       NEXT_PUBLIC_DEPLOY_URL: ${WEB_URL:-http://localhost}/spaces
+      WEB_ASSET_RATE_LIMIT: ${WEB_ASSET_RATE_LIMIT:-3000}
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp/.config
+      XDG_DATA_HOME: /tmp/.local/share
     depends_on:
       api:
         condition: service_healthy
@@ -267,13 +333,12 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      # nginx inside this image must chown its temp dirs and drop to nginx user
-      - CHOWN
-      - SETUID
-      - SETGID
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:3000/ || exit 1"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -284,17 +349,23 @@ services:
           cpus: "${WEB_CPU_LIMIT:-1.0}"
           memory: "${WEB_MEM_LIMIT:-512m}"
           pids: 128
-    restart: unless-stopped
+        reservations:
+          cpus: "${WEB_CPU_RESERVATION:-0.1}"
+          memory: ${WEB_MEM_RESERVATION:-128m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
-  # space — public project-sharing service
+  # space — public project-sharing service (Node, react-router-serve)
   # ----------------------------------------------------------
   space:
     image: ${DOCKERHUB_USER:-makeplane}/plane-space:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-space
+    hostname: ${COMPOSE_PROJECT_NAME}-space
+    user: nobody
     environment:
       NEXT_PUBLIC_API_BASE_URL: ${WEB_URL:-http://localhost}
+      HOME: /tmp
     depends_on:
       api:
         condition: service_healthy
@@ -304,13 +375,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      - CHOWN
-      - SETUID
-      - SETGID
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging: *default-logging
     healthcheck:
-      # plane-space image has wget but not curl; app is served under /spaces/
-      test: ["CMD-SHELL", "wget -qO /dev/null http://localhost:3000/spaces/ || exit 1"]
+      # App is served under /spaces/; the runtime image ships curl.
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/spaces/"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -321,17 +392,26 @@ services:
           cpus: "${SPACE_CPU_LIMIT:-1.0}"
           memory: "${SPACE_MEM_LIMIT:-512m}"
           pids: 128
-    restart: unless-stopped
+        reservations:
+          cpus: "${SPACE_CPU_RESERVATION:-0.1}"
+          memory: ${SPACE_MEM_RESERVATION:-128m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
-  # admin — instance administration interface (god-mode)
+  # admin — instance administration interface (god-mode, served by Caddy)
   # ----------------------------------------------------------
   admin:
     image: ${DOCKERHUB_USER:-makeplane}/plane-admin:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-admin
+    hostname: ${COMPOSE_PROJECT_NAME}-admin
+    user: nobody
     environment:
       NEXT_PUBLIC_API_BASE_URL: ${WEB_URL:-http://localhost}
+      ADMIN_ASSET_RATE_LIMIT: ${ADMIN_ASSET_RATE_LIMIT:-3000}
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp/.config
+      XDG_DATA_HOME: /tmp/.local/share
     depends_on:
       api:
         condition: service_healthy
@@ -341,12 +421,12 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      - CHOWN
-      - SETUID
-      - SETGID
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:3000/ || exit 1"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/god-mode/"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -357,7 +437,10 @@ services:
           cpus: "${ADMIN_CPU_LIMIT:-1.0}"
           memory: "${ADMIN_MEM_LIMIT:-512m}"
           pids: 128
-    restart: unless-stopped
+        reservations:
+          cpus: "${ADMIN_CPU_RESERVATION:-0.1}"
+          memory: ${ADMIN_MEM_RESERVATION:-128m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
   # live — real-time WebSocket collaboration service
@@ -366,6 +449,8 @@ services:
     image: ${DOCKERHUB_USER:-makeplane}/plane-live:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-live
+    hostname: ${COMPOSE_PROJECT_NAME}-live
+    user: nobody
     environment:
       LIVE_BASE_PATH: /live
       API_BASE_URL: http://api:8000
@@ -376,7 +461,8 @@ services:
       # The live server uses Redis for presence / pub-sub.
       REDIS_HOST: ${REDIS_HOST:-plane-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
-      REDIS_URL: redis://${REDIS_HOST:-plane-redis}:${REDIS_PORT:-6379}/
+      REDIS_URL: ${REDIS_URL:-redis://${REDIS_HOST:-plane-redis}:${REDIS_PORT:-6379}/}
+      HOME: /tmp
     depends_on:
       api:
         condition: service_healthy
@@ -388,10 +474,14 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    stop_grace_period: ${STOP_GRACE_PERIOD:-30s}
+    logging: *default-logging
     healthcheck:
-      # plane-live is a Node.js app listening on port 3000; the image
-      # ships BusyBox nc but not curl.
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 3000 || exit 1"]
+      # Documented live health endpoint (Node 22 ships global fetch).
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/live/health/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -402,7 +492,10 @@ services:
           cpus: "${LIVE_CPU_LIMIT:-1.0}"
           memory: "${LIVE_MEM_LIMIT:-512m}"
           pids: 128
-    restart: unless-stopped
+        reservations:
+          cpus: "${LIVE_CPU_RESERVATION:-0.1}"
+          memory: ${LIVE_MEM_RESERVATION:-128m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
   # plane-proxy — Caddy-based internal traffic router
@@ -415,6 +508,7 @@ services:
     image: ${DOCKERHUB_USER:-makeplane}/plane-proxy:${APP_RELEASE:-stable}
     pull_policy: ${PULL_POLICY:-if_not_present}
     container_name: ${COMPOSE_PROJECT_NAME}-proxy
+    hostname: ${COMPOSE_PROJECT_NAME}-proxy
     ports:
       - "127.0.0.1:${LISTEN_HTTP_PORT:-8080}:80"
     environment:
@@ -434,7 +528,9 @@ services:
       CERT_EMAIL: ${CERT_EMAIL:-}
       CERT_ACME_CA: ${CERT_ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
       CERT_ACME_DNS: ${CERT_ACME_DNS:-}
-      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-0.0.0.0/0}
+      # Host nginx reaches Caddy over the private Docker bridge network.
+      # Restrict trust to private ranges instead of trusting every source.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private_ranges}
     depends_on:
       web:
         condition: service_healthy
@@ -444,6 +540,8 @@ services:
         condition: service_healthy
       admin:
         condition: service_healthy
+      live:
+        condition: service_healthy
     networks:
       - backend
     security_opt:
@@ -451,14 +549,17 @@ services:
     cap_drop:
       - ALL
     cap_add:
-      # Caddy binds to port 80 (< 1024) and may drop to caddy user
+      # Caddy binds to port 80 (< 1024)
       - NET_BIND_SERVICE
-      - CHOWN
-      - SETUID
-      - SETGID
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /config
+      - /data
+    logging: *default-logging
     healthcheck:
       # plane-proxy (Caddy) image has curl available
-      test: ["CMD-SHELL", "curl -fs http://localhost:80/ || exit 1"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:80/"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -469,18 +570,23 @@ services:
           cpus: "${PROXY_CPU_LIMIT:-1.0}"
           memory: "${PROXY_MEM_LIMIT:-256m}"
           pids: 128
-    restart: unless-stopped
+        reservations:
+          cpus: "${PROXY_CPU_RESERVATION:-0.1}"
+          memory: ${PROXY_MEM_RESERVATION:-64m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
-  # plane-db — PostgreSQL 15
+  # plane-db — PostgreSQL 15 (latest 15.x patch)
   # ----------------------------------------------------------
   plane-db:
-    image: postgres:15.7-alpine
+    image: postgres:${POSTGRES_TAG:-15.20-alpine}
     container_name: ${COMPOSE_PROJECT_NAME}-db
+    hostname: ${COMPOSE_PROJECT_NAME}-db
     # Run directly as the postgres user so cap_drop:ALL does not block the
     # internal privilege-switch (chown/chmod/su-exec) that the Alpine
     # postgres image performs on first boot.
     user: postgres
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-plane}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -494,6 +600,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-plane} -d ${POSTGRES_DB:-plane}"]
       interval: 10s
@@ -506,18 +617,22 @@ services:
           cpus: "${DB_CPU_LIMIT:-2.0}"
           memory: "${DB_MEM_LIMIT:-2g}"
           pids: 256
-    restart: unless-stopped
+        reservations:
+          cpus: "${DB_CPU_RESERVATION:-0.25}"
+          memory: ${DB_MEM_RESERVATION:-512m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
-  # plane-redis — Redis 7
+  # plane-redis — Valkey 7.2 (Redis-compatible, BSD-licensed)
   # ----------------------------------------------------------
   plane-redis:
-    image: redis:7.2-alpine
+    image: valkey/valkey:${VALKEY_TAG:-7.2.11-alpine}
     container_name: ${COMPOSE_PROJECT_NAME}-redis
-    # Run directly as the redis user so cap_drop:ALL does not block the
-    # internal privilege-switch that the Alpine redis image performs via gosu.
-    user: redis
-    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    hostname: ${COMPOSE_PROJECT_NAME}-redis
+    # Run directly as the valkey user (uid 999, same as the former redis user)
+    # so cap_drop:ALL does not block the privilege switch.
+    user: valkey
+    command: ["valkey-server", "--save", "60", "1", "--loglevel", "warning"]
     volumes:
       - redisdata:/data
     networks:
@@ -526,8 +641,12 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging: *default-logging
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "valkey-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -537,14 +656,18 @@ services:
           cpus: "${REDIS_CPU_LIMIT:-1.0}"
           memory: "${REDIS_MEM_LIMIT:-512m}"
           pids: 128
-    restart: unless-stopped
+        reservations:
+          cpus: "${REDIS_CPU_RESERVATION:-0.1}"
+          memory: ${REDIS_MEM_RESERVATION:-128m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
-  # plane-mq — RabbitMQ (Celery broker)
+  # plane-mq — RabbitMQ 4.2 (Celery broker, LTS-supported line)
   # ----------------------------------------------------------
   plane-mq:
-    image: rabbitmq:3.13-management-alpine
+    image: rabbitmq:${RABBITMQ_TAG:-4.2.9-management-alpine}
     container_name: ${COMPOSE_PROJECT_NAME}-mq
+    hostname: ${COMPOSE_PROJECT_NAME}-mq
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-plane}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
@@ -562,6 +685,13 @@ services:
       - CHOWN
       - SETUID
       - SETGID
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/rabbitmq/conf.d
+      - /var/log/rabbitmq
+    stop_grace_period: ${STOP_GRACE_PERIOD:-30s}
+    logging: *default-logging
     healthcheck:
       # Run as the rabbitmq user: with cap_drop ALL, root can no longer read
       # /var/lib/rabbitmq/.erlang.cookie (no CAP_DAC_OVERRIDE).
@@ -576,14 +706,23 @@ services:
           cpus: "${MQ_CPU_LIMIT:-1.0}"
           memory: "${MQ_MEM_LIMIT:-1g}"
           pids: 256
-    restart: unless-stopped
+        reservations:
+          cpus: "${MQ_CPU_RESERVATION:-0.1}"
+          memory: ${MQ_MEM_RESERVATION:-256m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
   # ----------------------------------------------------------
-  # plane-minio — MinIO S3-compatible object storage
+  # plane-minio — Silo S3-compatible object storage
+  #
+  # minio/minio is no longer published on Docker Hub.  Plane CE ships
+  # pgsty/silo, a drop-in, storage-compatible fork (same /minio health
+  # routes, same on-disk format, same volume mount path).  Keep the
+  # service name "plane-minio" so existing configs and tests stay valid.
   # ----------------------------------------------------------
   plane-minio:
-    image: minio/minio:latest
+    image: pgsty/silo:${MINIO_TAG:-RELEASE.2026-10-15T00-00-00Z}
     container_name: ${COMPOSE_PROJECT_NAME}-minio
+    hostname: ${COMPOSE_PROJECT_NAME}-minio
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
@@ -596,13 +735,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      # minio chowns its data dir and drops privileges on startup
-      - CHOWN
-      - SETUID
-      - SETGID
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:9000/minio/health/live || exit 1"]
+      # Silo ships curl and preserves the MinIO health endpoints.
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
       interval: 15s
       timeout: 5s
       retries: 10
@@ -613,7 +752,10 @@ services:
           cpus: "${MINIO_CPU_LIMIT:-2.0}"
           memory: "${MINIO_MEM_LIMIT:-1g}"
           pids: 256
-    restart: unless-stopped
+        reservations:
+          cpus: "${MINIO_CPU_RESERVATION:-0.1}"
+          memory: ${MINIO_MEM_RESERVATION:-256m}
+    restart: ${RESTART_POLICY:-unless-stopped}
 
 # ----------------------------------------------------------------
 # Named volumes — prefixed by COMPOSE_PROJECT_NAME automatically

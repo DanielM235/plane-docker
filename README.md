@@ -19,11 +19,11 @@ cat VERSION
 ```
 
 Plane's own release tag is controlled by `APP_RELEASE` in `.env`
-(default: `v1.2.3`).  Both versions together identify a deployment
+(default: `v1.5.3`).  Both versions together identify a deployment
 unambiguously:
 
 ```
-plane-docker 1.1.0  +  Plane CE v1.2.3  (migrate to v1.4.1 via ./setup.sh upgrade)
+plane-docker 1.2.0  +  Plane CE v1.5.3
 ```
 
 A stepwise, tested migration path between Plane releases is provided — see
@@ -48,7 +48,7 @@ Internet
 │  loopback-only, never public                 │  /api/* → api:8000
 └────┬─────────┬────────┬───────┬──────────────┘  /spaces/* → space:3000
      ▼         ▼        ▼       ▼                  /* → web:3000 …
-   web       space    admin    api   live   minio
+   web       space    admin    api   live   silo
    (Docker internal network — not reachable from host)
 ```
 
@@ -101,33 +101,50 @@ container runs.
 | Option | Short | What it sets in `.env` |
 |--------|-------|------------------------|
 | `--project-name NAME` | `-p` | `COMPOSE_PROJECT_NAME` — must be unique per instance |
-| `--domain DOMAIN` | `-d` | `DOMAIN_NAME`, `WEB_URL`, `CORS_ALLOWED_ORIGINS` |
+| `--domain DOMAIN` | `-d` | `DOMAIN_NAME`, `WEB_URL`, `CORS_ALLOWED_ORIGINS`, `ALLOWED_HOSTS`, `MINIO_ENDPOINT_SSL=1` |
 | `--port PORT` | `-P` | `LISTEN_HTTP_PORT` — the loopback port nginx proxies to |
 
 All three options are optional; any value not supplied keeps the default
-from `.env.example`.  All **secrets** (Django key, database/broker/MinIO
-passwords) are auto-generated and written to `.env`.
+from `.env.example`.  All **secrets** (Django key, database/broker/Silo
+passwords) are auto-generated and written to `.env` (mode `600`).
 
 > After installation, open `.env` to review every setting — especially
-> email (SMTP) and `WEB_URL`/`CORS_ALLOWED_ORIGINS` if you plan to add TLS.  
+> email (SMTP), `WEB_URL`/`CORS_ALLOWED_ORIGINS`/`ALLOWED_HOSTS`, and
+> `MINIO_ENDPOINT_SSL` (set to `1` for HTTPS, `0` for plain HTTP).
 > Full reference: [docs/ENV_VARS.md](docs/ENV_VARS.md)
 
 ### 3 — Configure system nginx
 
-Expand the virtual-host template and enable it:
+Install the shared WebSocket upgrade map once per host:
 
 ```bash
 # On the Debian 12 host (not inside Docker):
-export DOMAIN_NAME=plane.example.com
-export LISTEN_HTTP_PORT=8091          # must match --port above
-
-envsubst '${DOMAIN_NAME} ${LISTEN_HTTP_PORT}' \
-  < nginx/templates/plane.conf.template \
-  > /etc/nginx/sites-available/plane
-
-ln -s /etc/nginx/sites-available/plane /etc/nginx/sites-enabled/
-nginx -t && systemctl reload nginx
+sudo install -D -m 644 nginx/snippets/00-plane-map.conf \
+  /etc/nginx/conf.d/00-plane-map.conf
 ```
+
+Then render the production site block (TLS + Certbot certificate paths + HTTP
+redirect + security headers + streaming support):
+
+```bash
+export NGINX_SERVER_NAME=plane.example.com
+export NGINX_PROXY_PASS=http://127.0.0.1:8091   # must match --port above
+export NGINX_CLIENT_MAX_BODY_SIZE=10m           # >= FILE_SIZE_LIMIT
+
+envsubst '${NGINX_SERVER_NAME} ${NGINX_PROXY_PASS} ${NGINX_CLIENT_MAX_BODY_SIZE}' \
+  < nginx/templates/plane.conf.template \
+  | sudo tee /etc/nginx/sites-available/plane >/dev/null
+
+sudo ln -sf /etc/nginx/sites-available/plane /etc/nginx/sites-enabled/plane
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+If the certificate does not exist yet, bootstrap with the HTTP-only template
+([`nginx/templates/plane-http.conf.template`](nginx/templates/plane-http.conf.template)),
+issue the certificate with
+`sudo certbot certonly --webroot -w /var/www/html -d plane.example.com`, then
+switch to the TLS template above.  The HTTP-only template also mirrors the
+configuration used by the integration test nginx container.
 
 ### 4 — Start
 
@@ -155,7 +172,7 @@ backup before every step and the test suite run after every step:
 
 ```bash
 ./setup.sh backup            # safety net
-./setup.sh upgrade           # v1.2.3 → v1.3.0 → v1.3.1 → v1.4.0 → v1.4.1
+./setup.sh upgrade           # walks releases/order.txt up to v1.5.3
 ```
 
 `upgrade` walks [`releases/order.txt`](releases/order.txt), backs up before
@@ -187,13 +204,18 @@ database migrations.  You can also run migrations explicitly:
 ## Backup & restore
 
 ```bash
-./setup.sh backup                         # PostgreSQL dump + MinIO files
+./setup.sh backup                         # PostgreSQL dump + Silo files
 ./setup.sh restore backups/<timestamp>    # restore database + files
 ```
 
 Backups are stored under `BACKUP_DIR` (default `backups/`) with a manifest,
-the database dump, the MinIO volume archive, and a copy of `.env`.  See
-[docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md).
+the database dump, the object-storage volume archive (Silo, formerly MinIO),
+and a copy of `.env`.  See [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md).
+
+> **RabbitMQ 4.2 note:** the bundled broker upgraded from 3.13 to 4.2.  Its
+> data directory upgrade is one-way.  Queued Celery tasks are ephemeral; if
+> you need to roll back to 3.13, snapshot the `mqdata` volume first or let the
+> broker recreate an empty volume.
 
 ---
 
@@ -223,11 +245,12 @@ docker compose -f docker-compose.yml -f docker-compose.test.yml \
 ```
 
 The suite also validates first-boot database initialisation (`test_11`): it
-boots a fresh `postgres:15.7-alpine` container as the non-root `postgres`
-user with all capabilities dropped, to prove the hardened `plane-db` service
-can initialise a brand-new volume.  That test requires the Docker socket,
-which is mounted into the test-runner by `docker-compose.test.yml`; it is
-skipped automatically when the socket is not available.
+boots a fresh `postgres:15.20-alpine` container as the non-root `postgres`
+user with all capabilities dropped and a read-only root filesystem, to prove
+the hardened `plane-db` service can initialise a brand-new volume.  That test
+requires the Docker socket, which is mounted into the test-runner by
+`docker-compose.test.yml`; it is skipped automatically when the socket is not
+available.
 
 ---
 
@@ -256,15 +279,18 @@ The `name:` field in `docker-compose.yml` seeds the project name from
 ## TLS / HTTPS
 
 TLS is terminated by the system nginx, **not** by the Caddy container.
-Use Certbot with the Let's Encrypt nginx plugin on the host:
+The production template already includes the standard Certbot certificate
+paths, HSTS, HTTP→HTTPS redirect and ACME HTTP-01 passthrough:
 
 ```bash
-apt install certbot python3-certbot-nginx
-certbot --nginx -d plane.example.com
+sudo apt install certbot
+sudo mkdir -p /var/www/html
+sudo certbot certonly --webroot -w /var/www/html -d plane.example.com
 ```
 
-Certbot patches `nginx/sites-available/plane` in place and sets up
-automatic renewal.
+Renewal is handled by the `certbot.timer` systemd unit; render/keep
+`nginx/templates/plane.conf.template` enabled and reload nginx after renewal
+(Certbot's deploy hook can run `systemctl reload nginx`).
 
 ---
 
@@ -282,9 +308,12 @@ plane-docker/
 │   ├── order.txt                ← canonical migration order (oldest → newest)
 │   └── vX.Y.Z.env               ← per-release configuration overrides
 ├── nginx/
-│   ├── nginx.conf               ← system nginx reference configuration
+│   ├── nginx.conf               ← reference main config (used by nginx-test)
+│   ├── snippets/
+│   │   └── 00-plane-map.conf    ← shared WebSocket upgrade map
 │   └── templates/
-│       └── plane.conf.template  ← virtual-host template (envsubst)
+│       ├── plane.conf.template       ← production TLS virtual host (envsubst)
+│       └── plane-http.conf.template  ← HTTP-only mirror (tests/bootstrap)
 ├── docs/
 │   ├── ARCHITECTURE.md          ← service topology, proxy chain, port guide
 │   ├── ENV_VARS.md              ← complete environment-variable reference
@@ -323,7 +352,7 @@ docker compose logs -f api
 # One-off Django management command
 docker compose run --rm api python manage.py shell
 
-# Backup PostgreSQL + uploaded files (MinIO)
+# Backup PostgreSQL + uploaded files (Silo)
 ./setup.sh backup
 
 # Stepwise migration to the latest release
